@@ -28,7 +28,7 @@ if (["1", "true", "yes"].includes((process.env.SEED_ON_START ?? "").toLowerCase(
   const { db, pool } = createDb(env.databaseUrl);
   try {
     const r = await seedOwner(db, { email, password, name: process.env.SEED_NAME });
-    console.log(`Seed: owner ${r.user.email} ${r.created ? "created" : "already existed"}, ${r.categories} categories`);
+    console.log(`Seed: owner ${r.user.email} ${r.created ? "created" : "already existed"}`);
   } finally {
     await pool.end();
   }

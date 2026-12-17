@@ -22,6 +22,27 @@
       "when": 1797451565736,
       "tag": "0002_tasks_all_day_shift_templates",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797526586145,
+      "tag": "0003_drop_budget_add_reminders",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1797526767599,
+      "tag": "0004_work_areas",
+      "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1797526977376,
+      "tag": "0005_release1_cs_features",
+      "breakpoints": true
     }
   ]
 }

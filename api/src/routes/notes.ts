@@ -7,6 +7,7 @@ import { noteOut } from "../lib/serialize.js";
 import { parse } from "../app.js";
 import { IdParams, NoteCreate, NoteListQuery, NotePatch } from "../schemas.js";
 import { assertEmployeeOwned, assertTaskOwned } from "./helpers.js";
+import { recordOneOnOne } from "../lib/followups.js";
 
 const bothLinked = () => unprocessable("En anteckning kan kopplas till en anställd eller en uppgift, inte båda", {
   employeeId: "Kan inte anges tillsammans med taskId", taskId: "Kan inte anges tillsammans med employeeId",
@@ -19,6 +20,7 @@ export const noteRoutes: FastifyPluginAsync = async (app) => {
     if (q.employeeId) conds.push(eq(notes.employeeId, q.employeeId));
     if (q.taskId) conds.push(eq(notes.taskId, q.taskId));
     if (q.pinned !== undefined) conds.push(eq(notes.pinned, q.pinned));
+    if (q.tag) conds.push(eq(notes.tag, q.tag));
     if (q.q) {
       const pat = `%${q.q.replace(/[\\%_]/g, (m) => "\\" + m)}%`;
       conds.push(or(ilike(notes.title, pat), ilike(notes.body, pat))!);
@@ -41,10 +43,14 @@ export const noteRoutes: FastifyPluginAsync = async (app) => {
     if (b.employeeId && b.taskId) throw bothLinked();
     await assertEmployeeOwned(app.db, req.ownerId, b.employeeId);
     await assertTaskOwned(app.db, req.ownerId, b.taskId);
-    const [n] = await app.db.insert(notes).values({
-      ownerId: req.ownerId, body: b.body, title: b.title ?? null, employeeId: b.employeeId ?? null,
-      taskId: b.taskId ?? null, pinned: b.pinned ?? false,
-    }).returning();
+    const n = await app.db.transaction(async (tx) => {
+      const [row] = await tx.insert(notes).values({
+        ownerId: req.ownerId, body: b.body, title: b.title ?? null, employeeId: b.employeeId ?? null,
+        taskId: b.taskId ?? null, pinned: b.pinned ?? false, tag: b.tag ?? "general",
+      }).returning();
+      if (row!.tag === "one_on_one") await recordOneOnOne(tx, req.ownerId, row!.employeeId);
+      return row!;
+    });
     return reply.status(201).send(noteOut(n));
   });
 
@@ -62,6 +68,7 @@ export const noteRoutes: FastifyPluginAsync = async (app) => {
     if (b.body !== undefined) set.body = b.body;
     if (b.title !== undefined) set.title = b.title;
     if (b.pinned !== undefined) set.pinned = b.pinned;
+    if (b.tag !== undefined) set.tag = b.tag;
     const [n] = await app.db.update(notes).set(set).where(and(eq(notes.id, id), eq(notes.ownerId, req.ownerId))).returning();
     return noteOut(n);
   });

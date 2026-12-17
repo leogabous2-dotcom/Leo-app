@@ -1,6 +1,7 @@
 import { and, eq } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
-import { categories, employees, tasks } from "../db/schema.js";
+import { inArray } from "drizzle-orm";
+import { employees, tasks, workAreas } from "../db/schema.js";
 import type { DbOrTx } from "../db/client.js";
 import { unprocessable } from "../lib/errors.js";
 import { APP_TZ, addDays, dayRange, zonedDayStart } from "../lib/time.js";
@@ -29,11 +30,21 @@ export async function assertTaskOwned(db: DbOrTx, ownerId: string, id: string | 
   const [t] = await db.select({ id: tasks.id }).from(tasks).where(and(eq(tasks.id, id), eq(tasks.ownerId, ownerId)));
   if (!t) throw unprocessable("Okänd uppgift", { [field]: "Uppgiften hittades inte" });
 }
-export async function getCategoryOwned(db: DbOrTx, ownerId: string, id: string) {
-  const [c] = await db.select().from(categories).where(and(eq(categories.id, id), eq(categories.ownerId, ownerId)));
-  if (!c) throw unprocessable("Okänd kategori", { categoryId: "Kategorin hittades inte" });
-  return c;
+
+export async function assertWorkAreaOwned(db: DbOrTx, ownerId: string, id: string | null | undefined, field = "workAreaId") {
+  if (!id) return;
+  const [w] = await db.select({ id: workAreas.id }).from(workAreas)
+    .where(and(eq(workAreas.id, id), eq(workAreas.ownerId, ownerId)));
+  if (!w) throw unprocessable("Okänt arbetsområde", { [field]: "Arbetsområdet hittades inte" });
 }
 
-export type App = FastifyInstance;
-export { addDays };
+/** Deduplicated ids; 422 if any does not belong to the owner. */
+export async function validateWorkAreaIds(db: DbOrTx, ownerId: string, ids: string[] | undefined): Promise<string[] | undefined> {
+  if (ids === undefined) return undefined;
+  const uniq = [...new Set(ids)];
+  if (!uniq.length) return uniq;
+  const rows = await db.select({ id: workAreas.id }).from(workAreas)
+    .where(and(eq(workAreas.ownerId, ownerId), inArray(workAreas.id, uniq)));
+  if (rows.length !== uniq.length) throw unprocessable("Okänt arbetsområde", { workAreaIds: "Ett eller flera arbetsområden hittades inte" });
+  return uniq;
+}

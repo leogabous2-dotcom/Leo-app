@@ -2,12 +2,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../src/app.js";
-import { seedOwner } from "../src/db/seed.js";
 import { TEST_DATABASE_URL } from "./db-url.js";
-import { login, OWNER, resetDb, createTestApp, api } from "./helpers.js";
+import { login, resetDb, createTestApp, api } from "./helpers.js";
 
 let dir: string;
 let app: FastifyInstance;
@@ -45,7 +43,7 @@ describe("same-origin static serving (WEB_DIST_DIR)", () => {
   });
 
   it("falls back to index.html for client-side routes", async () => {
-    for (const url of ["/team", "/money/transactions", "/notes"]) {
+    for (const url of ["/team", "/team/schedule", "/notes"]) {
       const r = await app.inject({ method: "GET", url, headers: html });
       expect(r.statusCode).toBe(200);
       expect(r.headers["content-type"]).toMatch(/text\/html/);
@@ -81,41 +79,3 @@ describe("Swedish error messages", () => {
   });
 });
 
-describe("Swedish seed categories", () => {
-  it("renames English defaults in place, keeping transactions, and removes unused Räkningar", async () => {
-    await resetDb(app);
-    const cookie = await login(app);
-    const a = api(app, cookie);
-    const owner = ((await app.db.execute(sql`select id from users where email = ${OWNER.email}`)).rows[0] as any).id;
-    // Simulate a database seeded with the English list plus the old leftover.
-    await app.db.execute(sql`delete from categories where owner_id = ${owner}`);
-    for (const [name, kind] of [["Groceries", "expense"], ["Eating out", "expense"], ["Transport", "expense"], ["Housing", "expense"],
-      ["Health", "expense"], ["Fun", "expense"], ["Other", "expense"], ["Räkningar", "expense"], ["Salary", "income"]]) {
-      await app.db.execute(sql`insert into categories (owner_id, name, kind) values (${owner}, ${name}, ${kind})`);
-    }
-    const groceries = ((await app.db.execute(sql`select id from categories where owner_id = ${owner} and name = 'Groceries'`)).rows[0] as any).id;
-    await app.db.execute(sql`insert into transactions (owner_id, category_id, kind, amount_minor, occurred_on) values (${owner}, ${groceries}, 'expense', 5000, '2026-12-01')`);
-
-    await seedOwner(app.db, OWNER);
-    await seedOwner(app.db, OWNER); // idempotent
-
-    const items = (await a.get("/categories?limit=200")).json().items;
-    expect(items.filter((c: any) => c.kind === "expense").map((c: any) => c.name).sort())
-      .toEqual(["Mat", "Restaurang", "Transport", "Boende", "Hälsa", "Nöje", "Övrigt"].sort());
-    expect(items.filter((c: any) => c.kind === "income").map((c: any) => c.name)).toEqual(["Lön"]);
-    const tx = (await a.get("/transactions")).json().items;
-    expect(tx[0].categoryId).toBe(groceries);
-    expect(items.find((c: any) => c.id === groceries).name).toBe("Mat");
-  });
-
-  it("keeps Räkningar if transactions use it", async () => {
-    await resetDb(app);
-    const owner = ((await app.db.execute(sql`select id from users where email = ${OWNER.email}`)).rows[0] as any).id;
-    const [r] = (await app.db.execute(sql`insert into categories (owner_id, name, kind) values (${owner}, 'Räkningar', 'expense') returning id`)).rows as any[];
-    await app.db.execute(sql`insert into transactions (owner_id, category_id, kind, amount_minor, occurred_on) values (${owner}, ${r.id}, 'expense', 100, '2026-12-01')`);
-    await seedOwner(app.db, OWNER);
-    const names = ((await app.db.execute(sql`select name from categories where owner_id = ${owner}`)).rows as any[]).map((x) => x.name);
-    expect(names).toContain("Räkningar");
-  });
-});
-void createTestApp;

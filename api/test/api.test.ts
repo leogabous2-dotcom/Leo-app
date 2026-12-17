@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { sql } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
-import { api, categoryId, createTestApp, login, OTHER, OWNER, resetDb } from "./helpers.js";
+import { api, createTestApp, login, OTHER, OWNER, resetDb } from "./helpers.js";
 
 let app: FastifyInstance;
 let cookie: string;
@@ -21,7 +21,7 @@ describe("auth", () => {
   it("logs in, sets an httpOnly SameSite=Lax cookie, and returns the user", async () => {
     const res = await app.inject({ method: "POST", url: "/api/v1/auth/login", payload: OWNER });
     expect(res.statusCode).toBe(200);
-    expect(res.json().user).toMatchObject({ email: OWNER.email, role: "owner", currency: "SEK", timezone: "Europe/Stockholm" });
+    expect(res.json().user).toMatchObject({ email: OWNER.email, role: "owner", timezone: "Europe/Stockholm" });
     expect(res.json().user.passwordHash).toBeUndefined();
     const setCookie = String(res.headers["set-cookie"]);
     expect(setCookie).toMatch(/sid=/);
@@ -46,7 +46,7 @@ describe("auth", () => {
   });
 
   it("requires the cookie on protected routes, including /auth/me", async () => {
-    for (const url of ["/api/v1/auth/me", "/api/v1/tasks", "/api/v1/today", "/api/v1/summary"]) {
+    for (const url of ["/api/v1/auth/me", "/api/v1/tasks", "/api/v1/today", "/api/v1/reminders"]) {
       const res = await app.inject({ method: "GET", url });
       expect(res.statusCode).toBe(401);
       expect(res.json().error.code).toBe("unauthorized");
@@ -145,9 +145,7 @@ describe("tasks", () => {
 describe("employees", () => {
   it("DELETE /employees/:id archives instead of deleting, keeping shifts and notes", async () => {
     const emp = (await a().post("/employees", { name: "Björn", roleTitle: "Kock" })).json();
-    const start = new Date(Date.now() + 60 * 60 * 1000).toISOString();
-    const end = new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString();
-    const shift = await a().post("/shifts", { employeeId: emp.id, startsAt: start, endsAt: end });
+    const shift = await a().post("/shifts", { employeeId: emp.id, startsAt: "2099-12-17T07:00:00Z", endsAt: "2099-12-17T15:00:00Z" });
     expect(shift.statusCode).toBe(201);
     await a().post("/notes", { body: "Bra jobbat", employeeId: emp.id });
 
