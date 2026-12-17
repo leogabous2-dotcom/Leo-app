@@ -29,6 +29,7 @@ describe("on-device storage", () => {
     expect(workflow).toContain("contents: read");
     expect(workflow).toContain("pages: write");
     expect(workflow).toContain("id-token: write");
+    expect(workflow).toContain("actions: read");
     expect(workflow).toContain("VITE_STORAGE_MODE: local");
     expect(workflow).toContain("VITE_BASE_PATH: /Leo-app/");
     expect(workflow).toContain("actions/upload-pages-artifact@v3");
