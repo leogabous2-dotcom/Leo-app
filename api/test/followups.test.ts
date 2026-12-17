@@ -32,7 +32,7 @@ describe("server-side sessions", () => {
     const after = await me(copied);
     expect(after.statusCode).toBe(401);
     expect(after.json().error.code).toBe("unauthorized");
-    expect((await a(copied).get("/transactions")).statusCode).toBe(401);
+    expect((await a(copied).get("/reminders")).statusCode).toBe(401);
     const [row] = (await app.db.execute(sql`select revoked_at from sessions`)).rows as any[];
     expect(row.revoked_at).not.toBeNull();
   });

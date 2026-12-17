@@ -11,7 +11,10 @@ import { taskRoutes } from "./routes/tasks.js";
 import { eventRoutes } from "./routes/events.js";
 import { employeeRoutes, shiftRoutes } from "./routes/team.js";
 import { noteRoutes } from "./routes/notes.js";
-import { categoryRoutes, transactionRoutes, budgetRoutes, summaryRoutes } from "./routes/money.js";
+import { reminderRoutes } from "./routes/reminders.js";
+import { workAreaRoutes } from "./routes/work-areas.js";
+import { absenceRoutes } from "./routes/absences.js";
+import { checklistRoutes } from "./routes/checklists.js";
 import { todayRoutes } from "./routes/today.js";
 import { shiftTemplateRoutes } from "./routes/shift-templates.js";
 import { buildOpenApi } from "./openapi/document.js";
@@ -128,10 +131,10 @@ export async function buildApp(opts: AppOptions = {}): Promise<FastifyInstance> 
     await api.register(shiftRoutes);
     await api.register(shiftTemplateRoutes);
     await api.register(noteRoutes);
-    await api.register(categoryRoutes);
-    await api.register(transactionRoutes);
-    await api.register(budgetRoutes);
-    await api.register(summaryRoutes);
+    await api.register(reminderRoutes);
+    await api.register(workAreaRoutes);
+    await api.register(absenceRoutes);
+    await api.register(checklistRoutes);
   }, { prefix: "/api/v1" });
 
   app.get("/health", async (_req, reply) => {

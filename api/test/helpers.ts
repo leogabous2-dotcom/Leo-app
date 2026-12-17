@@ -40,9 +40,3 @@ export function api(app: FastifyInstance, cookie: string) {
   };
 }
 
-export async function categoryId(app: FastifyInstance, cookie: string, name: string) {
-  const res = await api(app, cookie).get("/categories?limit=200");
-  const c = res.json().items.find((x: any) => x.name === name);
-  if (!c) throw new Error(`category ${name} missing`);
-  return c.id as string;
-}

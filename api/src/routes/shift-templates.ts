@@ -5,6 +5,7 @@ import { notFound } from "../lib/errors.js";
 import { shiftTemplateOut } from "../lib/serialize.js";
 import { parse } from "../app.js";
 import { IdParams, ShiftTemplateCreate, ShiftTemplatePatch } from "../schemas.js";
+import { assertWorkAreaOwned } from "./helpers.js";
 
 const norm = (t: string) => (t.length === 5 ? `${t}:00` : t);
 
@@ -18,8 +19,10 @@ export const shiftTemplateRoutes: FastifyPluginAsync = async (app) => {
 
   app.post("/shift-templates", async (req, reply) => {
     const b = parse(ShiftTemplateCreate, req.body);
+    await assertWorkAreaOwned(app.db, req.ownerId, b.workAreaId);
     const [row] = await app.db.insert(shiftTemplates).values({
       ownerId: req.ownerId, name: b.name, startTime: norm(b.startTime), endTime: norm(b.endTime), location: b.location ?? null,
+      workAreaId: b.workAreaId ?? null,
     }).returning();
     return reply.status(201).send(shiftTemplateOut(row));
   });
@@ -35,6 +38,10 @@ export const shiftTemplateRoutes: FastifyPluginAsync = async (app) => {
     if (b.startTime !== undefined) set.startTime = norm(b.startTime);
     if (b.endTime !== undefined) set.endTime = norm(b.endTime);
     if (b.location !== undefined) set.location = b.location;
+    if (b.workAreaId !== undefined) {
+      await assertWorkAreaOwned(app.db, req.ownerId, b.workAreaId);
+      set.workAreaId = b.workAreaId;
+    }
     if (!Object.keys(set).length) return shiftTemplateOut(existing);
     const [row] = await app.db.update(shiftTemplates).set(set).where(where).returning();
     return shiftTemplateOut(row);

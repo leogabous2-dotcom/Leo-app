@@ -42,7 +42,7 @@ const ops: Record<string, Record<string, Op>> = {
     post: { tag: "Team", summary: "Create an employee", body: S.EmployeeCreate, ok: { status: 201, schema: S.Employee } },
   },
   "/employees/{id}": {
-    get: { tag: "Team", summary: "Get an employee with upcoming shifts, open tasks and latest notes", params: S.IdParams, ok: { status: 200, schema: S.EmployeeDetailFull } },
+    get: { tag: "Team", summary: "Get an employee with upcoming shifts, open tasks, latest notes and upcoming reminders", params: S.IdParams, ok: { status: 200, schema: S.EmployeeDetailFull } },
     patch: { tag: "Team", summary: "Update an employee", params: S.IdParams, body: S.EmployeePatch, ok: { status: 200, schema: S.Employee } },
     delete: { tag: "Team", summary: "Archive an employee (sets active=false; never a hard delete)", params: S.IdParams, ok: { status: 204 } },
   },
@@ -69,36 +69,62 @@ const ops: Record<string, Record<string, Op>> = {
 
   "/notes": {
     get: { tag: "Notes", summary: "List notes (pinned first, then most recently updated)", query: S.NoteListQuery, ok: { status: 200, schema: list(S.Note, "NoteList") } },
-    post: { tag: "Notes", summary: "Create a note (422 if linked to both an employee and a task)", body: S.NoteCreate, ok: { status: 201, schema: S.Note } },
+    post: { tag: "Notes", summary: "Create a note (422 if linked to both an employee and a task; a one_on_one note with an employee updates lastOneOnOneOn)", body: S.NoteCreate, ok: { status: 201, schema: S.Note } },
   },
   "/notes/{id}": {
     patch: { tag: "Notes", summary: "Update a note", params: S.IdParams, body: S.NotePatch, ok: { status: 200, schema: S.Note } },
     delete: { tag: "Notes", summary: "Delete a note", params: S.IdParams, ok: { status: 204 } },
   },
 
-  "/categories": {
-    get: { tag: "Money", summary: "List categories", query: S.CategoryListQuery, ok: { status: 200, schema: list(S.Category, "CategoryList") } },
-    post: { tag: "Money", summary: "Create a category", body: S.CategoryCreate, ok: { status: 201, schema: S.Category }, errors: [401, 409, 422] },
+  "/reminders": {
+    get: { tag: "Reminders", summary: "List reminders/follow-ups (by remindAt ascending)", query: S.ReminderListQuery, ok: { status: 200, schema: list(S.Reminder, "ReminderList") } },
+    post: { tag: "Reminders", summary: "Create a reminder/follow-up", body: S.ReminderCreate, ok: { status: 201, schema: S.Reminder } },
   },
-  "/categories/{id}": {
-    patch: { tag: "Money", summary: "Update a category", params: S.IdParams, body: S.CategoryPatch, ok: { status: 200, schema: S.Category }, errors: [401, 404, 409, 422] },
-    delete: { tag: "Money", summary: "Delete a category, or archive it if used by transactions or budgets", params: S.IdParams, ok: { status: 204 } },
+  "/work-areas": {
+    get: { tag: "Work areas", summary: "List work areas (arbetsområden), ordered by sortOrder then name", query: S.WorkAreaListQuery, ok: { status: 200, schema: list(S.WorkArea, "WorkAreaList") } },
+    post: { tag: "Work areas", summary: "Create a work area (409 if the name already exists)", body: S.WorkAreaCreate, ok: { status: 201, schema: S.WorkArea }, errors: [401, 409, 422] },
   },
-
-  "/transactions": {
-    get: { tag: "Money", summary: "List transactions (newest first)", query: S.TransactionListQuery, ok: { status: 200, schema: list(S.Transaction, "TransactionList") } },
-    post: { tag: "Money", summary: "Quick-add a transaction (422 if the category's kind differs)", body: S.TransactionCreate, ok: { status: 201, schema: S.Transaction } },
-  },
-  "/transactions/{id}": {
-    patch: { tag: "Money", summary: "Update a transaction (422 if the category's kind differs)", params: S.IdParams, body: S.TransactionPatch, ok: { status: 200, schema: S.Transaction } },
-    delete: { tag: "Money", summary: "Delete a transaction", params: S.IdParams, ok: { status: 204 } },
+  "/work-areas/{id}": {
+    patch: { tag: "Work areas", summary: "Update a work area (archived: true/false archives or restores it)", params: S.IdParams, body: S.WorkAreaPatch, ok: { status: 200, schema: S.WorkArea }, errors: [401, 404, 409, 422] },
+    delete: { tag: "Work areas", summary: "Delete a work area; if any shift or shift template uses it, it is archived instead", params: S.IdParams, ok: { status: 204 } },
   },
 
-  "/budgets": {
-    get: { tag: "Money", summary: "List budgets", query: S.BudgetListQuery, ok: { status: 200, schema: list(S.Budget, "BudgetList") } },
-    put: { tag: "Money", summary: "Create or update the budget for a category and month", body: S.BudgetPut, ok: { status: 200, schema: S.Budget } },
+  "/reminders/{id}": {
+    get: { tag: "Reminders", summary: "Get a reminder", params: S.IdParams, ok: { status: 200, schema: S.Reminder } },
+    patch: { tag: "Reminders", summary: "Update a reminder (done: true stamps completedAt; done: false clears it). Completing a repeating reminder creates the next occurrence, returned as nextReminder. Completing a one_on_one reminder with an employee updates lastOneOnOneOn.", params: S.IdParams, body: S.ReminderPatch, ok: { status: 200, schema: S.ReminderWithNext } },
+    delete: { tag: "Reminders", summary: "Delete a reminder", params: S.IdParams, ok: { status: 204 } },
   },
-  "/summary": { get: { tag: "Money", summary: "Monthly income, expenses, per-category budget status and daily spending", query: S.SummaryQuery, ok: { status: 200, schema: S.Summary } } },
+  "/reminders/{id}/snooze": {
+    post: { tag: "Reminders", summary: "Snooze a reminder: { until } or { preset: 1h | tomorrow_9 | next_week }. Moves remindAt and reopens it.", params: S.IdParams, body: S.ReminderSnooze, ok: { status: 200, schema: S.Reminder } },
+  },
+
+  "/absences": {
+    get: { tag: "Absences", summary: "List absences (by startsOn ascending); from/to are dates and match overlapping absences", query: S.AbsenceListQuery, ok: { status: 200, schema: list(S.AbsenceWithEmployee, "AbsenceList") } },
+    post: { tag: "Absences", summary: "Create an absence", body: S.AbsenceCreate, ok: { status: 201, schema: S.Absence } },
+  },
+  "/absences/{id}": {
+    patch: { tag: "Absences", summary: "Update an absence", params: S.IdParams, body: S.AbsencePatch, ok: { status: 200, schema: S.Absence } },
+    delete: { tag: "Absences", summary: "Delete an absence", params: S.IdParams, ok: { status: 204 } },
+  },
+
+  "/checklists": {
+    get: { tag: "Checklists", summary: "List checklists with active items and completed for the date (default today in Stockholm)", query: S.ChecklistListQuery, ok: { status: 200, schema: list(S.Checklist, "ChecklistList") } },
+    post: { tag: "Checklists", summary: "Create a checklist, optionally with items (409 if the name exists)", body: S.ChecklistCreate, ok: { status: 201, schema: S.Checklist }, errors: [401, 409, 422] },
+  },
+  "/checklists/completions": {
+    put: { tag: "Checklists", summary: "Mark a checklist item completed or not for a date (idempotent)", body: S.ChecklistCompletionPut, ok: { status: 200, schema: S.ChecklistCompletionResult } },
+  },
+  "/checklists/{id}": {
+    patch: { tag: "Checklists", summary: "Update a checklist", params: S.IdParams, body: S.ChecklistPatch, ok: { status: 200, schema: S.Checklist }, errors: [401, 404, 409, 422] },
+    delete: { tag: "Checklists", summary: "Delete a checklist; archived instead if any item has completions", params: S.IdParams, ok: { status: 204 } },
+  },
+  "/checklists/{id}/items": {
+    post: { tag: "Checklists", summary: "Add an item to a checklist", params: S.IdParams, body: S.ChecklistItemCreate, ok: { status: 201, schema: S.ChecklistItem } },
+  },
+  "/checklist-items/{id}": {
+    patch: { tag: "Checklists", summary: "Update a checklist item (active: false hides it)", params: S.IdParams, body: S.ChecklistItemPatch, ok: { status: 200, schema: S.ChecklistItem } },
+    delete: { tag: "Checklists", summary: "Delete a checklist item", params: S.IdParams, ok: { status: 204 } },
+  },
 };
 
 export function buildOpenApi() {
@@ -166,12 +192,12 @@ export function buildOpenApi() {
   return JSON.parse(JSON.stringify({
     openapi: "3.1.0",
     info: {
-      title: "Leo's Team Leader & Budget API",
+      title: "Leo's Customer Service Team Leader Assistant API",
       version: "1.0.0",
-      description: "REST API under /api/v1. Session-cookie auth (cookie 'sid' holds a random server-side session token; sessions expire after 30 days of inactivity or 90 days after login, and are revoked on logout). Money is integer öre (amountMinor). Timestamps are ISO 8601 UTC; day/month boundaries use Europe/Stockholm.",
+      description: "REST API under /api/v1. Session-cookie auth (cookie 'sid' holds a random server-side session token; sessions expire after 30 days of inactivity or 90 days after login, and are revoked on logout). Timestamps are ISO 8601 UTC; day/month boundaries use Europe/Stockholm.",
     },
     servers: [{ url: "/api/v1" }],
-    tags: ["Auth", "Today", "Tasks", "Events", "Team", "Notes", "Money"].map((name) => ({ name })),
+    tags: ["Auth", "Today", "Tasks", "Reminders", "Events", "Team", "Work areas", "Absences", "Checklists", "Notes"].map((name) => ({ name })),
     paths: fixed.paths,
     components: {
       schemas: { ...components, ...fixed.components.schemas },
