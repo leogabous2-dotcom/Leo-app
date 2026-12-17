@@ -2,6 +2,20 @@ import { mondayOf, stockholmMonth, stockholmToday } from "../lib/time";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** Vite base without the trailing slash. Empty when the app is served at `/`. */
+export function appBase(): string {
+  const raw = import.meta.env.BASE_URL;
+  if (!raw || raw === "/") return "";
+  return raw.endsWith("/") ? raw.slice(0, -1) : raw;
+}
+
+function stripBase(pathname: string, base: string): string {
+  if (!base) return pathname;
+  if (pathname === base || pathname === `${base}/`) return "/";
+  if (pathname.startsWith(`${base}/`)) return pathname.slice(base.length) || "/";
+  return pathname;
+}
+
 export type Route =
   | { name: "today"; date: string }
   | { name: "team" }
@@ -15,9 +29,9 @@ export type Route =
   | { name: "categories"; month: string }
   | { name: "transactions"; month: string };
 
-export function parseRoute(pathname: string, search = "", now = new Date()): Route {
+export function parseRoute(pathname: string, search = "", now = new Date(), base = appBase()): Route {
   const params = new URLSearchParams(search);
-  const parts = (pathname.replace(/\/+$/, "") || "/").split("/").filter(Boolean);
+  const parts = (stripBase(pathname, base).replace(/\/+$/, "") || "/").split("/").filter(Boolean);
   const today = stockholmToday(now);
   const month = params.get("manad") || stockholmMonth(now);
   const head = parts[0];
@@ -50,7 +64,15 @@ function q(params: Record<string, string | undefined>): string {
   return s ? `?${s}` : "";
 }
 
-export function href(route: Route, now = new Date()): string {
+export function href(route: Route, now = new Date(), base = appBase()): string {
+  const path = hrefPath(route, now);
+  if (!base) return path;
+  if (path === "/") return `${base}/`;
+  if (path.startsWith("/?")) return `${base}/${path.slice(1)}`;
+  return `${base}${path}`;
+}
+
+function hrefPath(route: Route, now: Date): string {
   switch (route.name) {
     case "today":
       return route.date === stockholmToday(now) ? "/" : `/?datum=${route.date}`;

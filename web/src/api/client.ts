@@ -2,20 +2,11 @@ import type {
   Budget, Category, Employee, EmployeeDetail, EmployeeWrite, Note, NoteWrite, Page, Shift, ShiftTemplate,
   ShiftWrite, Summary, Task, TaskWrite, Today, Transaction, TransactionWrite, User,
 } from "./types";
+import { ApiError } from "./errors";
+import { createLocalApi } from "./local";
 import { t } from "../strings";
 
-export class ApiError extends Error {
-  status: number;
-  code: string;
-  fields?: Record<string, string>;
-  constructor(message: string, status: number, code: string, fields?: Record<string, string>) {
-    super(message);
-    this.name = "ApiError";
-    this.status = status;
-    this.code = code;
-    if (fields) this.fields = fields;
-  }
-}
+export { ApiError };
 
 let onUnauthorized: () => void = () => {};
 export function setUnauthorizedHandler(fn: () => void) {
@@ -73,7 +64,7 @@ async function pages<T>(path: string, query: Record<string, string | number | bo
   return items;
 }
 
-export const api = {
+const remoteApi = {
   me: () => request<{ user: User }>("/api/v1/auth/me"),
   login: (email: string, password: string) => request<{ user: User }>("/api/v1/auth/login", {
     method: "POST", body: JSON.stringify({ email, password }),
@@ -130,6 +121,23 @@ export const api = {
   putBudget: (body: { month: string; categoryId: string; limitMinor: number }) =>
     request<Budget>("/api/v1/budgets", { method: "PUT", body: JSON.stringify(body) }),
 };
+
+// On-device mode keeps the /api/v1 client above intact and unused. Leo is signed in locally.
+const localBundle = import.meta.env.VITE_STORAGE_MODE === "local" ? createLocalApi() : null;
+
+export const isLocalMode = localBundle !== null;
+
+export const api = localBundle ? localBundle.api : remoteApi;
+
+export function exportLocalBackup(): Promise<string> {
+  if (!localBundle) throw new ApiError("Säkerhetskopia finns bara när appen körs lokalt på enheten", 400, "local_only");
+  return localBundle.exportBackup();
+}
+
+export function importLocalBackup(text: string): Promise<void> {
+  if (!localBundle) throw new ApiError("Säkerhetskopia finns bara när appen körs lokalt på enheten", 400, "local_only");
+  return localBundle.importBackup(text);
+}
 
 export function errorText(err: unknown, fallback: string = t("state.saveError")): string {
   return err instanceof ApiError && err.message ? err.message : fallback;

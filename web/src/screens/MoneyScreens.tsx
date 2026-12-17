@@ -1,5 +1,5 @@
-import { useMemo, useState } from "react";
-import { api, errorText } from "../api/client";
+import { useMemo, useState, type ChangeEvent } from "react";
+import { api, errorText, exportLocalBackup, importLocalBackup, isLocalMode } from "../api/client";
 import type { Category, Summary, Transaction } from "../api/types";
 import { useApp } from "../app/context";
 import { useLoad } from "../app/useLoad";
@@ -23,7 +23,7 @@ export function MoneyScreen() {
 
   return (
     <div className="pad">
-      <header className="header" style={{ margin: "0 -16px" }}>
+      <header className={isLocalMode ? "header header-local" : "header"} style={{ margin: "0 -16px" }}>
         <div>
           <h1 className="title">{t("money.title")}</h1>
           <p className="private"><Icon name="lock" size={16} /> {t("money.private")}</p>
@@ -33,6 +33,7 @@ export function MoneyScreen() {
           onPrev={() => navigate({ name: "money", month: addMonths(month, -1) }, "replace")}
           onNext={() => navigate({ name: "money", month: addMonths(month, 1) }, "replace")}
         />
+        {isLocalMode ? <p className="local-note">{t("backup.localNote")}</p> : null}
       </header>
       <LoadGate load={load}>
         {({ summaries, categories }) => {
@@ -52,7 +53,73 @@ export function MoneyScreen() {
           return <Overview summary={summary} summaries={summaries} categories={categories} month={month} />;
         }}
       </LoadGate>
+      {isLocalMode ? <BackupCard /> : null}
     </div>
+  );
+}
+
+function BackupCard() {
+  const [error, setError] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
+
+  async function onExport() {
+    setError(null);
+    try {
+      const json = await exportLocalBackup();
+      const blob = new Blob([json], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `leo-sakerhetskopia-${stockholmToday()}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(errorText(err, t("backup.exportFailed")));
+    }
+  }
+
+  function onImport(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      void importLocalBackup(String(reader.result ?? "")).then(() => {
+        window.location.reload();
+      }).catch((err: unknown) => {
+        setConfirming(false);
+        setError(errorText(err, t("backup.invalid")));
+      });
+    };
+    reader.onerror = () => {
+      setConfirming(false);
+      setError(t("backup.invalid"));
+    };
+    reader.readAsText(file);
+  }
+
+  return (
+    <section className="card backup-card" aria-labelledby="backup-title">
+      <h2 id="backup-title" className="section-label">{t("backup.title")}</h2>
+      {confirming ? <p className="backup-confirm">{t("backup.confirm")}</p> : null}
+      <div className="backup-actions">
+        {confirming ? (
+          <>
+            <label className="btn secondary">
+              {t("backup.import")}
+              <input type="file" accept="application/json,.json" hidden onChange={onImport} />
+            </label>
+            <button type="button" className="btn ghost" onClick={() => setConfirming(false)}>{t("common.cancel")}</button>
+          </>
+        ) : (
+          <>
+            <button type="button" className="btn secondary" onClick={() => void onExport()}>{t("backup.export")}</button>
+            <button type="button" className="btn secondary" onClick={() => { setError(null); setConfirming(true); }}>{t("backup.import")}</button>
+          </>
+        )}
+      </div>
+      {error ? <p className="field-error" role="alert">{error}</p> : null}
+    </section>
   );
 }
 
