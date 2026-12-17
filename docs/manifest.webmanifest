@@ -1,0 +1,32 @@
+{
+  "name": "Leo – team och budget",
+  "short_name": "Leo",
+  "description": "Team, pass och privat budget",
+  "lang": "sv",
+  "dir": "ltr",
+  "start_url": "/Leo-app/",
+  "scope": "/Leo-app/",
+  "display": "standalone",
+  "background_color": "#F4F5F7",
+  "theme_color": "#1D4ED8",
+  "icons": [
+    {
+      "src": "/Leo-app/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/Leo-app/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/Leo-app/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
