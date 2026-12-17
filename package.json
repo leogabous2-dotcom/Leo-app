@@ -1,0 +1,10 @@
+{
+  "name": "leo-app",
+  "private": true,
+  "description": "Leo — Swedish team-leader and personal budget PWA",
+  "scripts": {
+    "build:all": "npm --prefix web run build && npm --prefix api run build",
+    "test:web": "npm --prefix web test",
+    "test:api": "npm --prefix api test"
+  }
+}

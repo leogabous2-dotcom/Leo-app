@@ -1,0 +1,38 @@
+# Leo — one Docker web service and a free Postgres 17 database.
+# SEED_EMAIL and SEED_PASSWORD are entered in the Dashboard on first sync (sync: false).
+# The seed is idempotent. After the owner exists you can set SEED_ON_START to false;
+# a later Blueprint sync sets it back to true, which does not change an existing password.
+databases:
+  - name: leo-app-db
+    databaseName: leo_app
+    plan: free
+    postgresMajorVersion: "17"
+
+services:
+  - type: web
+    name: leo-app
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: WEB_DIST_DIR
+        value: /app/web-dist
+      - key: TRUST_PROXY
+        value: "true"
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: DATABASE_URL
+        fromDatabase:
+          name: leo-app-db
+          property: connectionString
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: SEED_ON_START
+        value: "true"
+      - key: SEED_EMAIL
+        sync: false
+      - key: SEED_PASSWORD
+        sync: false

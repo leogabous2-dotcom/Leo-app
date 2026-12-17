@@ -1,0 +1,45 @@
+# Production-style example: Postgres 17 + API. Copy to your host and fill in secrets.
+#   cp .env.prod.example .env.prod   (or export the variables)
+#   docker compose -f docker-compose.prod.yml --env-file .env.prod up -d --build
+services:
+  db:
+    image: postgres:17
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-leo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-leo_app}
+    volumes:
+      - leo-app-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-leo} -d ${POSTGRES_DB:-leo_app}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    # Not published to the host; only the api container reaches it.
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATABASE_URL: postgres://${POSTGRES_USER:-leo}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-leo_app}
+      SESSION_SECRET: ${SESSION_SECRET:?set SESSION_SECRET (openssl rand -hex 32)}
+      TRUST_PROXY: ${TRUST_PROXY:-true}
+      CORS_ORIGIN: ${CORS_ORIGIN:-}
+      SEED_ON_START: ${SEED_ON_START:-false}
+      SEED_EMAIL: ${SEED_EMAIL:-}
+      SEED_PASSWORD: ${SEED_PASSWORD:-}
+      # Same-origin mode: the root Dockerfile copies the PWA to /app/web-dist.
+      WEB_DIST_DIR: ${WEB_DIST_DIR:-/app/web-dist}
+    ports:
+      - "${API_PORT:-3000}:3000"
+
+volumes:
+  leo-app-db:
