@@ -75,6 +75,10 @@ Use the provider's connection string as `DATABASE_URL`, usually with `?sslmode=r
 (some providers restrict by IP). The DB user needs permission to create the `pgcrypto` and `citext` extensions on first migration
 (most managed providers allow this; otherwise create them once as admin).
 
+## Phone only (GitHub Pages, no server)
+
+`.github/workflows/deploy-pages.yml` builds `web/` with `VITE_STORAGE_MODE=local` and `VITE_BASE_PATH=/Leo-app/` and deploys `web/dist` with GitHub Pages. The site is https://leogabous2-dotcom.github.io/Leo-app/. Data never leaves the phone (`localStorage`). Ekonomi shows “Sparat lokalt på den här enheten.” and a Säkerhetskopia card (Exportera data / Importera data). Import confirms with “Ersätt all data på den här enheten?” before replacing the phone’s data. Set Settings → Pages → Source to GitHub Actions once. A copy of `index.html` is written to `dist/404.html` so a refresh on `/Leo-app/team` still opens the app. Leave `VITE_STORAGE_MODE` unset to keep the `/api/v1` client for the Docker/Render deploy.
+
 ## Backups (pg_dump cron)
 
 Daily compressed dump, keeping 14 days, from any machine with `pg_dump` 17 and access to the database:

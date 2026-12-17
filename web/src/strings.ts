@@ -251,6 +251,13 @@ export const sv = {
   "account.logout": "Logga ut",
   "account.logoutAll": "Logga ut från alla enheter",
   "account.loggingOut": "Loggar ut…",
+  "backup.title": "Säkerhetskopia",
+  "backup.localNote": "Sparat lokalt på den här enheten.",
+  "backup.export": "Exportera data",
+  "backup.import": "Importera data",
+  "backup.confirm": "Ersätt all data på den här enheten?",
+  "backup.invalid": "Filen är inte en giltig säkerhetskopia.",
+  "backup.exportFailed": "Kunde inte exportera.",
 } as const;
 
 export type StringKey = keyof typeof sv;

@@ -107,6 +107,17 @@ describe("routes", () => {
     expect(samples[3]).toMatchObject({ name: "note", id: "new", employeeId: "abc" });
     expect(samples[4]).toEqual({ name: "budgets", month: "2026-11" });
   });
+
+  it("serves the same paths under the GitHub Pages base", () => {
+    const base = "/Leo-app";
+    expect(parseRoute("/Leo-app/", "", now, base)).toEqual({ name: "today", date: stockholmToday(now) });
+    expect(parseRoute("/Leo-app/team/vecka", "?vecka=2026-12-14", now, base)).toEqual({ name: "week", monday: "2026-12-14" });
+    expect(parseRoute("/Leo-app/ekonomi/transaktioner", "?manad=2026-12", now, base)).toEqual({ name: "transactions", month: "2026-12" });
+    expect(href({ name: "today", date: stockholmToday(now) }, now, base)).toBe("/Leo-app/");
+    expect(href({ name: "today", date: "2026-12-01" }, now, base)).toBe("/Leo-app/?datum=2026-12-01");
+    expect(href({ name: "team" }, now, base)).toBe("/Leo-app/team");
+    expect(href({ name: "money", month: "2026-12" }, now, base)).toBe("/Leo-app/ekonomi?manad=2026-12");
+  });
 });
 
 describe("pwa shell", () => {
@@ -120,6 +131,8 @@ describe("pwa shell", () => {
     expect(sw).toMatch(/url\.pathname === "\/api" \|\| url\.pathname\.startsWith\("\/api\/"\)/);
     const html = readFileSync(new URL("../../index.html", import.meta.url), "utf8");
     expect(html).toMatch(/lang="sv"/);
+    expect(html).toMatch(/href="%BASE_URL%manifest\.webmanifest"/);
+    expect(sw).toMatch(/new URL\("\.\/", self\.location\)/);
     const css = readFileSync(new URL("../styles.css", import.meta.url), "utf8");
     expect(css).toContain("padding-bottom: calc(88px + env(safe-area-inset-bottom))");
     expect(css).toMatch(/min-height:\s*44px/);

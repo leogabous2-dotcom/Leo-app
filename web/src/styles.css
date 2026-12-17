@@ -151,6 +151,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   justify-content: space-between;
   gap: 8px;
 }
+.header-local { flex-wrap: wrap; }
 .header-stack { align-items: center; }
 .header-text { min-width: 0; }
 
@@ -630,6 +631,28 @@ label.block { display: flex; flex-direction: column; gap: 6px; font-size: 13px; 
 .tx-amount { font-variant-numeric: tabular-nums; font-weight: 700; white-space: nowrap; }
 .tx-amount.income { color: var(--text); }
 .private { display: inline-flex; align-items: center; gap: 6px; color: var(--text-secondary); font-size: 13px; }
+.local-note {
+  flex: 1 0 100%;
+  margin: 2px 0 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.backup-card { margin-top: 20px; }
+.backup-card .section-label { margin: 0 0 10px; }
+.backup-confirm { margin: 0 0 10px; font-size: 15px; line-height: 20px; }
+.backup-actions { display: flex; gap: 8px; }
+.backup-actions .btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
+  flex: 1;
+  min-height: 44px;
+  text-align: center;
+  cursor: pointer;
+}
 
 .keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
 .key {

@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { api, errorText } from "../api/client";
+import { api, errorText, isLocalMode } from "../api/client";
 import type { Category, Employee, Shift, ShiftTemplate, Task, TaskPriority, Transaction, TxKind } from "../api/types";
 import { useApp } from "../app/context";
 import { FieldError, Segmented, Switch } from "../components/Ui";
@@ -724,8 +724,12 @@ export function AccountForm({ onLoggedOut }: { onLoggedOut: () => void }) {
       <p style={{ margin: 0, fontWeight: 700 }}>{user.name}</p>
       <p className="muted" style={{ margin: 0 }}>{user.email}</p>
       <FieldError>{error}</FieldError>
-      <button type="button" className="btn primary" disabled={busy} onClick={() => go(false)}>{t("account.logout")}</button>
-      <button type="button" className="btn secondary" disabled={busy} onClick={() => go(true)}>{t("account.logoutAll")}</button>
+      {isLocalMode ? null : (
+        <>
+          <button type="button" className="btn primary" disabled={busy} onClick={() => go(false)}>{t("account.logout")}</button>
+          <button type="button" className="btn secondary" disabled={busy} onClick={() => go(true)}>{t("account.logoutAll")}</button>
+        </>
+      )}
     </div>
   );
 }

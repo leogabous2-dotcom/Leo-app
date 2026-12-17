@@ -1,6 +1,14 @@
-/* App-shell cache. API responses and /health are never stored. */
-const CACHE = "leo-shell-v1";
-const SHELL = ["/", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-512.png", "/icons/icon-maskable-512.png"];
+/* App-shell cache. API responses and /health are never stored.
+   BASE is the directory this worker is served from (`/` or `/Leo-app/`). */
+const CACHE = "leo-shell-v2";
+const BASE = new URL("./", self.location).pathname;
+const SHELL = [
+  BASE,
+  `${BASE}manifest.webmanifest`,
+  `${BASE}icons/icon-192.png`,
+  `${BASE}icons/icon-512.png`,
+  `${BASE}icons/icon-maskable-512.png`,
+];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -21,11 +29,11 @@ self.addEventListener("fetch", (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname === "/api" || url.pathname.startsWith("/api/") || url.pathname === "/health") return;
 
-  if (req.mode === "navigate" || url.pathname === "/" || url.pathname.endsWith(".html")) {
+  if (req.mode === "navigate" || url.pathname === BASE || url.pathname === BASE.replace(/\/$/, "") || url.pathname.endsWith(".html")) {
     event.respondWith(networkFirst(req));
     return;
   }
-  if (url.pathname.startsWith("/assets/")) {
+  if (url.pathname.startsWith(`${BASE}assets/`)) {
     event.respondWith(cacheFirst(req));
     return;
   }
@@ -34,15 +42,16 @@ self.addEventListener("fetch", (event) => {
 
 async function networkFirst(req) {
   const cache = await caches.open(CACHE);
+  const key = req.mode === "navigate" ? BASE : req;
   try {
     const res = await fetch(req);
-    if (res.ok) cache.put(req.mode === "navigate" ? "/" : req, res.clone());
+    if (res.ok) cache.put(key, res.clone());
     return res;
   } catch {
-    const cached = await cache.match(req.mode === "navigate" ? "/" : req);
+    const cached = await cache.match(key);
     if (cached) return cached;
     if (req.mode === "navigate") {
-      const shell = await cache.match("/");
+      const shell = await cache.match(BASE);
       if (shell) return shell;
     }
     throw new Error("offline");

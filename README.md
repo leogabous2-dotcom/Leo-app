@@ -33,6 +33,14 @@ The root `Dockerfile` builds `web/` and `api/`, copies `web/dist` to `/app/web-d
 
 On Render, apply [`render.yaml`](render.yaml): a free web service (`leo-app`, Docker) and a free Postgres 17 database (`leo-app-db` / `leo_app`). Set `SEED_EMAIL` and `SEED_PASSWORD` (at least 12 characters) when the Blueprint asks. The free web service sleeps after inactivity and the free database expires after 30 days — move both off the free plan if Leo needs them to stay up.
 
+## Phone, no server (GitHub Pages)
+
+Pushing to `main` runs [`.github/workflows/deploy-pages.yml`](.github/workflows/deploy-pages.yml). It builds `web/` with `VITE_STORAGE_MODE=local` and `VITE_BASE_PATH=/Leo-app/` and publishes `web/dist` to GitHub Pages:
+
+https://leogabous2-dotcom.github.io/Leo-app/
+
+There is no login and no database. Idag, Team, Anteckningar and Ekonomi stay in the phone's `localStorage`. On Ekonomi, under the private badge, a line says the data is on this device, and **Säkerhetskopia** at the bottom exports or imports a JSON file. Import asks `Ersätt all data på den här enheten?` before it replaces anything. In the repository, set Settings → Pages → Source to **GitHub Actions** once, before the first deploy. The default `npm --prefix web run build` (no `VITE_STORAGE_MODE`) still talks to `/api/v1`.
+
 ## Checks
 
 ```bash

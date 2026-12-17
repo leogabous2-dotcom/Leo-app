@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { api, ApiError, errorText, setUnauthorizedHandler } from "./api/client";
+import { api, ApiError, errorText, isLocalMode, setUnauthorizedHandler } from "./api/client";
 import type { User } from "./api/types";
 import { AppProvider, useApp, type SheetState } from "./app/context";
 import { href, isTabRoute, parentOf, parseRoute, tabOf, type Route } from "./app/router";
@@ -181,7 +181,7 @@ function Shell({ user, onLogout }: { user: User; onLogout: () => void }) {
     <AppProvider value={value}>
       <div className={tabs ? "app has-tabs" : "app"}>
         <div className="scroll" ref={scrollRef}>
-          <OfflineBanner online={online} />
+          <OfflineBanner online={isLocalMode || online} />
           <Screen />
         </div>
         {showFab ? (
