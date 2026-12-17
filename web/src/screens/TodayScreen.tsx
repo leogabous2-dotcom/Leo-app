@@ -1,97 +1,114 @@
-import { useMemo, useState } from "react";
-import { api, errorText } from "../api/client";
+import { useState } from "react";
+import { api, errorText, isLocalMode } from "../api/client";
 import type { Employee, Task } from "../api/types";
 import { useApp } from "../app/context";
 import { useLoad } from "../app/useLoad";
 import { Icon } from "../components/Icons";
-import { EmptyState, LoadGate, Segmented, SwipeRow } from "../components/Ui";
-import { initials } from "../lib/text";
+import { LoadGate, Segmented, SwipeRow } from "../components/Ui";
 import { compareTasks, isOverdue, onTodayList } from "../lib/tasks";
-import { addDays, compactClock, formatDay, formatHm, isOngoing, localDate, spansNextDay, stockholmToday } from "../lib/time";
-import { svCount, t } from "../strings";
+import { formatDay, formatHm, localDate, stockholmToday } from "../lib/time";
+import { t } from "../strings";
+import { FollowUpCard } from "./FollowUpsScreen";
+import { absenceLabel } from "./forms";
 
 export function TodayScreen() {
-  const { route, navigate, epoch, bump, toast, openSheet, user } = useApp();
+  const { route, navigate, epoch, bump, toast, openSheet } = useApp();
   const date = route.name === "today" ? route.date : stockholmToday();
   const load = useLoad(async () => {
-    const [today, tasks, employees] = await Promise.all([
+    const [board, tasks, employees, areas, checklist] = await Promise.all([
       api.today(date),
       api.tasks(),
-      api.employees({ active: "true" }),
+      api.employees(),
+      api.workAreas(),
+      api.checklist(date),
     ]);
-    return { today, tasks, employees };
+    return { board, tasks, employees, areas, checklist };
   }, [date, epoch]);
   const [segment, setSegment] = useState<"today" | "all">("today");
-  const [local, setLocal] = useState<Record<string, Task>>({});
+
+  async function copyHandover() {
+    try {
+      const text = await api.handover(date);
+      if (navigator.clipboard?.writeText) await navigator.clipboard.writeText(text);
+      else {
+        const el = document.createElement("textarea");
+        el.value = text;
+        document.body.appendChild(el);
+        el.select();
+        document.execCommand("copy");
+        el.remove();
+      }
+      toast(t("today.copied"));
+    } catch (err) {
+      toast(errorText(err, t("today.copyFailed")));
+    }
+  }
 
   return (
     <LoadGate load={load}>
-      {({ today, tasks, employees }) => {
-        const people = new Map(employees.map((e) => [e.id, e]));
-        const merged = tasks.map((task) => local[task.id] ?? task);
-        const openCount = merged.filter((task) => task.status !== "done" && onTodayList(task, date)).length;
-        const visible = (segment === "today" ? merged.filter((task) => onTodayList(task, date)) : merged)
+      {({ board, tasks, employees, areas, checklist }) => {
+        const people = new Map(employees.map((employee) => [employee.id, employee]));
+        const visible = (segment === "today" ? tasks.filter((task) => onTodayList(task, date)) : tasks)
           .slice()
           .sort((a, b) => compareTasks(a, b, date));
-        const empty = segment === "today" && today.shifts.length === 0 && visible.length === 0;
         return (
           <div className="pad">
             <header className="header" style={{ margin: "0 -16px" }}>
               <div className="header-text">
                 <h1 className="title">{date === stockholmToday() ? t("today.title") : formatDay(date)}</h1>
-                <p className="muted" style={{ margin: "2px 0 0" }}>{formatDay(date)} · {svCount(openCount, "öppen uppgift", "öppna uppgifter")}</p>
+                <p className="muted" style={{ margin: "2px 0 0" }}>{formatDay(date)}</p>
               </div>
               <div className="row">
                 <label className="icon-btn" aria-label={t("today.calendar")}>
                   <Icon name="calendar" />
-                  <input
-                    className="sr-only"
-                    type="date"
-                    value={date}
-                    onChange={(e) => e.target.value && navigate({ name: "today", date: e.target.value }, "replace")}
-                  />
+                  <input className="sr-only" lang="sv-SE" type="date" value={date} onChange={(e) => e.target.value && navigate({ name: "today", date: e.target.value }, "replace")} />
                 </label>
-                <button type="button" className="icon-btn" aria-label={t("today.account")} onClick={() => openSheet({ kind: "account" })}>
-                  <span className="avatar" style={{ width: 36, height: 36 }}>{initials(user.name)}</span>
+                <button type="button" className="icon-btn" aria-label={t("today.settings")} onClick={() => openSheet({ kind: isLocalMode ? "backup" : "account" })}>
+                  <Icon name="gear" />
                 </button>
               </div>
             </header>
 
-            <div className="spread">
-              <h2 className="section-label" style={{ margin: 0 }}>{t("today.onShift", { n: today.shifts.length })}</h2>
-              <button type="button" className="btn ghost inline" onClick={() => navigate({ name: "week", monday: mondayOfSafe(date) })}>{t("today.weekLink")}</button>
-            </div>
-            {today.shifts.length ? (
-              <div className="hscroll" style={{ marginTop: 8 }}>
-                {today.shifts.map((shift) => {
-                  const person = people.get(shift.employeeId);
-                  const night = spansNextDay(shift.startsAt, shift.endsAt);
-                  return (
-                    <button key={shift.id} type="button" className="shift-chip today" onClick={() => openSheet({ kind: "shift", shift })}>
-                      {person?.name ?? t("shift.field.employee")} {compactClock(formatHm(shift.startsAt))}–{compactClock(formatHm(shift.endsAt))}
-                      {night ? ` ${t("shift.overnight")}` : ""}
-                      {isOngoing(shift.startsAt, shift.endsAt) ? <span>{t("today.now")}</span> : null}
-                    </button>
-                  );
-                })}
+            <h2 className="section-label">{t("today.followUps")}</h2>
+            {board.followUps.length === 0 ? <p className="muted">{t("today.followEmpty")}</p> : (
+              <div className="list">
+                {board.followUps.map((item) => <FollowUpCard key={item.id} item={item} employees={employees} areas={areas} />)}
               </div>
-            ) : null}
+            )}
 
-            {today.events.length ? (
-              <>
-                <h2 className="section-label">{t("today.events")}</h2>
-                <div className="list">
-                  {today.events.map((event) => (
-                    <div key={event.id} className="card">
-                      <strong>{event.title}</strong>
-                      <div className="muted">{formatHm(event.startsAt)}{event.endsAt ? `–${formatHm(event.endsAt)}` : ""}{event.location ? ` · ${event.location}` : ""}</div>
-                    </div>
+            <h2 className="section-label">{t("today.areas")}</h2>
+            <div className="banner in" role="status">
+              <strong>{t("today.absence")}</strong>
+              {board.absences.length === 0 ? <span className="muted">{t("today.absenceNone")}</span> : (
+                <div className="pill-row">
+                  {board.absences.map((absence) => (
+                    <span key={absence.id} className="badge">{people.get(absence.employeeId)?.name ?? "Agent"} · {absenceLabel(absence.kind)}</span>
                   ))}
                 </div>
-              </>
-            ) : null}
+              )}
+            </div>
+            <div className="list" style={{ marginTop: 8 }}>
+              {board.areas.length === 0 ? <p className="muted">{t("today.areasEmpty")}</p> : board.areas.map((row) => {
+                const present = row.people.filter((person) => !person.absent);
+                const away = row.people.filter((person) => person.absent);
+                return (
+                  <article key={row.area.id || "none"} className="card area-card">
+                    <div className="spread">
+                      <strong>{row.area.name}</strong>
+                      {row.understaffed ? <span className="badge high">{t("today.understaffed")}</span> : null}
+                    </div>
+                    <p className="muted" style={{ margin: 0 }}>
+                      {row.area.minStaff > 0 ? t("today.coverage", { n: row.assignedCount, min: row.area.minStaff }) : null}
+                      {row.area.minStaff > 0 ? " · " : ""}
+                      {present.length ? present.map((person) => `${person.employee.name}${person.late ? ` (${t("absence.late")})` : ""}`).join(", ") : t("today.noOne")}
+                      {away.length ? ` · ${away.map((person) => `${person.employee.name} (${t("today.absentMark")})`).join(", ")}` : ""}
+                    </p>
+                  </article>
+                );
+              })}
+            </div>
 
-            <div className="spread" style={{ marginTop: 16 }}>
+            <div className="spread" style={{ marginTop: 8 }}>
               <h2 className="section-label" style={{ margin: 0 }}>{t("today.tasks")}</h2>
             </div>
             <div style={{ margin: "8px 0 12px" }}>
@@ -102,35 +119,51 @@ export function TodayScreen() {
                 options={[{ value: "today", label: t("today.segment.today") }, { value: "all", label: t("today.segment.all") }]}
               />
             </div>
-
-            {empty ? (
-              <EmptyState
-                icon={<Icon name="check" />}
-                title={t("today.empty.title")}
-                body={t("today.empty.body")}
-                action={<button type="button" className="btn primary" onClick={() => openSheet({ kind: "quick", tab: "task", date })}>{t("today.empty.addTask")}</button>}
-                secondary={<button type="button" className="btn ghost" onClick={() => openSheet({ kind: "shift", date })}>{t("today.empty.addShift")}</button>}
-              />
-            ) : visible.length === 0 ? (
-              <p className="muted">{t("today.empty.title")}</p>
-            ) : (
+            {visible.length === 0 ? <p className="muted">{t("today.tasksEmpty")}</p> : (
               <div className="list">
                 {visible.map((task) => (
-                  <TaskRow
-                    key={task.id}
-                    task={task}
-                    today={date}
-                    people={people}
-                    onOpen={() => openSheet({ kind: "task", task })}
-                    onToggle={() => toggleTask(task, setLocal, bump, toast)}
-                    onDelete={() => deleteTask(task, bump, toast)}
-                  />
+                  <TaskRow key={task.id} task={task} date={date} people={people} onChange={bump} />
                 ))}
               </div>
             )}
-            {date !== stockholmToday() ? (
-              <button type="button" className="btn ghost" onClick={() => navigate({ name: "today", date: stockholmToday() }, "replace")}>{t("today.segment.today")}</button>
-            ) : null}
+
+            <h2 className="section-label">{t("today.routines")}</h2>
+            <div className="stack">
+              {checklist.templates.map((tpl) => (
+                <section key={tpl.id} className="card">
+                  <div className="spread">
+                    <strong>{tpl.title}</strong>
+                    <span className="switch-hit">
+                      <button
+                        type="button"
+                        className="switch"
+                        role="switch"
+                        aria-checked={tpl.enabled}
+                        aria-label={tpl.title}
+                        onClick={() => { void api.setChecklistEnabled(tpl.id, !tpl.enabled).then(bump).catch((err) => toast(errorText(err))); }}
+                      >
+                        <i />
+                      </button>
+                    </span>
+                  </div>
+                  {tpl.enabled ? tpl.items.map((item) => (
+                    <label key={item.id} className="check-line">
+                      <button
+                        type="button"
+                        className="check"
+                        aria-checked={item.done}
+                        aria-label={item.label}
+                        onClick={() => { void api.setChecklistItem(date, item.id, !item.done).then(bump).catch((err) => toast(errorText(err))); }}
+                      >
+                        <span className="check-box">{item.done ? <Icon name="check" size={16} /> : null}</span>
+                      </button>
+                      <span className={item.done ? "done-title" : ""}>{item.label}</span>
+                    </label>
+                  )) : null}
+                </section>
+              ))}
+              <button type="button" className="btn secondary" onClick={() => void copyHandover()}>{t("today.copyHandover")}</button>
+            </div>
           </div>
         );
       }}
@@ -138,105 +171,63 @@ export function TodayScreen() {
   );
 }
 
-function mondayOfSafe(date: string) {
-  const [y, m, d] = date.split("-").map(Number) as [number, number, number];
-  const utc = new Date(Date.UTC(y, m - 1, d));
-  const day = utc.getUTCDay() || 7;
-  return addDays(date, 1 - day);
-}
-
-export function TaskRow({ task, today, people, onOpen, onToggle, onDelete }: {
-  task: Task;
-  today: string;
-  people: Map<string, Employee>;
-  onOpen: () => void;
-  onToggle: () => void;
-  onDelete: () => void;
-}) {
+function TaskRow({ task, date, people, onChange }: { task: Task; date: string; people: Map<string, Employee>; onChange: () => void }) {
+  const { openSheet, toast } = useApp();
   const done = task.status === "done";
-  const overdue = isOverdue(task, today);
-  const assignee = task.assigneeId ? people.get(task.assigneeId) : undefined;
-  const meta = taskMeta(task, today);
+  const overdue = isOverdue(task, date);
+  const person = task.assigneeId ? people.get(task.assigneeId) : undefined;
+  const when = !task.dueAt
+    ? ""
+    : task.allDay
+      ? (localDate(new Date(task.dueAt)) === date ? t("task.dueToday") : formatDay(task.dueAt))
+      : t("task.dueTime", { time: formatHm(task.dueAt) });
+
+  async function toggle() {
+    try {
+      await api.patchTask(task.id, { status: done ? "todo" : "done" });
+      onChange();
+    } catch (err) {
+      toast(errorText(err));
+    }
+  }
+
+  async function remove() {
+    try {
+      await api.deleteTask(task.id);
+      onChange();
+      toast(t("task.deleted"), async () => {
+        await api.createTask({
+          title: task.title,
+          description: task.description,
+          priority: task.priority,
+          assigneeId: task.assigneeId,
+          allDay: task.allDay,
+          dueAt: task.dueAt ? (task.allDay ? localDate(new Date(task.dueAt)) : task.dueAt) : null,
+        });
+        onChange();
+      });
+    } catch (err) {
+      toast(errorText(err));
+    }
+  }
+
   return (
-    <SwipeRow onDelete={onDelete} label={t("common.delete")}>
+    <SwipeRow onDelete={() => void remove()} label={t("common.delete")}>
       <div className={done ? "task done" : "task"}>
-        <button
-          type="button"
-          className="check"
-          role="checkbox"
-          aria-checked={done}
-          aria-label={done ? t("task.markOpen", { title: task.title }) : t("task.markDone", { title: task.title })}
-          onClick={onToggle}
-        >
+        <button type="button" className="check" aria-checked={done} aria-label={t(done ? "task.markOpen" : "task.markDone", { title: task.title })} onClick={() => void toggle()}>
           <span className="check-box">{done ? <Icon name="check" size={16} /> : null}</span>
         </button>
-        <span className={`bar ${task.priority}`} aria-hidden="true" />
-        <button type="button" className="task-open" onClick={onOpen}>
+        <span className={`bar ${task.priority}`} />
+        <button type="button" className="task-open" onClick={() => openSheet({ kind: "task", task })}>
           <span className="task-title">{task.title}</span>
           <span className="task-meta">
-            {meta ? <span>{meta}</span> : null}
-            {overdue ? <span className="badge warn">{t("task.overdue", { date: formatDay(task.dueAt ?? today) })}</span> : null}
-            {task.priority === "high" && !done ? <span className="badge high">{t("task.priority.high")}</span> : null}
-            <span>{assignee ? assignee.name : t("common.me")}</span>
+            {when ? <span>{when}</span> : null}
+            {overdue && task.dueAt ? <span className="badge">{t("task.overdue", { date: formatDay(task.dueAt) })}</span> : null}
+            {task.priority === "high" ? <span className="badge high">{t("task.priority.high")}</span> : null}
+            {person ? <span>{person.name}</span> : null}
           </span>
         </button>
       </div>
     </SwipeRow>
   );
-}
-
-function taskMeta(task: Task, today: string): string {
-  if (task.status === "done" && task.completedAt) {
-    const completed = localDate(new Date(task.completedAt));
-    return completed === today ? t("task.doneAt", { time: formatHm(task.completedAt) }) : t("task.doneOn", { date: formatDay(task.completedAt) });
-  }
-  if (!task.dueAt) return "";
-  if (isOverdue(task, today)) return "";
-  if (!task.allDay) return t("task.dueTime", { time: formatHm(task.dueAt) });
-  return localDate(new Date(task.dueAt)) === today ? t("task.dueToday") : formatDay(task.dueAt);
-}
-
-export async function toggleTask(task: Task, setLocal: (fn: (m: Record<string, Task>) => Record<string, Task>) => void, bump: () => void, toast: (m: string, u?: () => void) => void) {
-  const next = task.status === "done" ? "todo" : "done";
-  setLocal((m) => ({ ...m, [task.id]: { ...task, status: next, completedAt: next === "done" ? new Date().toISOString() : null } }));
-  try {
-    const saved = await api.patchTask(task.id, { status: next });
-    setLocal((m) => ({ ...m, [task.id]: saved }));
-    bump();
-    if (next === "done") {
-      toast(t("task.doneAt", { time: formatHm(saved.completedAt ?? new Date()) }), async () => {
-        const reopened = await api.patchTask(task.id, { status: "todo" });
-        setLocal((m) => ({ ...m, [task.id]: reopened }));
-        bump();
-      });
-    }
-  } catch (err) {
-    setLocal((m) => ({ ...m, [task.id]: task }));
-    toast(errorText(err));
-  }
-}
-
-export async function deleteTask(task: Task, bump: () => void, toast: (m: string, u?: () => void) => void) {
-  try {
-    await api.deleteTask(task.id);
-    bump();
-    toast(t("task.delete"), async () => {
-      await api.createTask({
-        title: task.title,
-        description: task.description,
-        priority: task.priority,
-        assigneeId: task.assigneeId,
-        allDay: task.allDay,
-        dueAt: task.dueAt ? (task.allDay ? localDate(new Date(task.dueAt)) : task.dueAt) : null,
-        status: task.status === "done" ? "done" : "todo",
-      });
-      bump();
-    });
-  } catch (err) {
-    toast(errorText(err));
-  }
-}
-
-export function usePeople(employees: Employee[]) {
-  return useMemo(() => new Map(employees.map((e) => [e.id, e])), [employees]);
 }

@@ -1,6 +1,19 @@
-import { mondayOf, stockholmMonth, stockholmToday } from "../lib/time";
+import type { NoteTag } from "../api/types";
+import { mondayOf, stockholmToday } from "../lib/time";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const NOTE_TAGS = new Set<NoteTag>(["one_on_one", "coaching", "escalation", "handover"]);
+
+export type TeamView = "agents" | "areas" | "week" | "absences";
+
+export type Route =
+  | { name: "today"; date: string }
+  | { name: "team"; view: TeamView; monday: string }
+  | { name: "employee"; id: string }
+  | { name: "presets" }
+  | { name: "followups" }
+  | { name: "notes"; employeeId?: string; workAreaId?: string; tag?: NoteTag }
+  | { name: "note"; id: string; employeeId?: string; workAreaId?: string; tag?: NoteTag };
 
 /** Vite base without the trailing slash. Empty when the app is served at `/`. */
 export function appBase(): string {
@@ -16,43 +29,39 @@ function stripBase(pathname: string, base: string): string {
   return pathname;
 }
 
-export type Route =
-  | { name: "today"; date: string }
-  | { name: "team" }
-  | { name: "week"; monday: string }
-  | { name: "employee"; id: string }
-  | { name: "presets" }
-  | { name: "notes"; employeeId?: string; taskId?: string }
-  | { name: "note"; id: string; employeeId?: string; taskId?: string }
-  | { name: "money"; month: string }
-  | { name: "budgets"; month: string }
-  | { name: "categories"; month: string }
-  | { name: "transactions"; month: string };
+function noteTag(value: string | null): NoteTag | undefined {
+  if (value && NOTE_TAGS.has(value as NoteTag)) return value as NoteTag;
+  return undefined;
+}
+
+function teamView(value: string | null): TeamView {
+  if (value === "omraden") return "areas";
+  if (value === "schema") return "week";
+  if (value === "franvaro") return "absences";
+  return "agents";
+}
 
 export function parseRoute(pathname: string, search = "", now = new Date(), base = appBase()): Route {
   const params = new URLSearchParams(search);
   const parts = (stripBase(pathname, base).replace(/\/+$/, "") || "/").split("/").filter(Boolean);
   const today = stockholmToday(now);
-  const month = params.get("manad") || stockholmMonth(now);
+  const monday = params.get("vecka") || mondayOf(today);
+  const employeeId = params.get("anstalld") || undefined;
+  const workAreaId = params.get("omrade") || undefined;
+  const tag = noteTag(params.get("tag"));
   const head = parts[0];
   if (head === "team") {
-    if (parts[1] === "vecka") return { name: "week", monday: params.get("vecka") || mondayOf(today) };
+    if (parts[1] === "vecka") return { name: "team", view: "week", monday };
     if (parts[1] === "passmallar") return { name: "presets" };
     if (parts[1] && UUID.test(parts[1])) return { name: "employee", id: parts[1] };
-    return { name: "team" };
+    return { name: "team", view: teamView(params.get("vy")), monday };
   }
+  if (head === "uppfoljningar") return { name: "followups" };
   if (head === "anteckningar") {
-    const employeeId = params.get("anstalld") || undefined;
-    const taskId = params.get("uppgift") || undefined;
-    if (parts[1] === "ny") return { name: "note", id: "new", ...(employeeId ? { employeeId } : {}), ...(taskId ? { taskId } : {}) };
-    if (parts[1]) return { name: "note", id: parts[1], ...(employeeId ? { employeeId } : {}), ...(taskId ? { taskId } : {}) };
-    return { name: "notes", ...(employeeId ? { employeeId } : {}), ...(taskId ? { taskId } : {}) };
-  }
-  if (head === "ekonomi") {
-    if (parts[1] === "budgetar") return { name: "budgets", month };
-    if (parts[1] === "kategorier") return { name: "categories", month };
-    if (parts[1] === "transaktioner") return { name: "transactions", month };
-    return { name: "money", month };
+    const link = { ...(employeeId ? { employeeId } : {}), ...(workAreaId ? { workAreaId } : {}), ...(tag ? { tag } : {}) };
+    if (parts[1] === "ny") return { name: "note", id: "new", ...link };
+    if (parts[1]) return { name: "note", id: parts[1], ...link };
+    return { name: "notes", ...link };
   }
   return { name: "today", date: params.get("datum") || today };
 }
@@ -76,60 +85,52 @@ function hrefPath(route: Route, now: Date): string {
   switch (route.name) {
     case "today":
       return route.date === stockholmToday(now) ? "/" : `/?datum=${route.date}`;
-    case "team":
+    case "team": {
+      if (route.view === "week") return `/team?vy=schema&vecka=${route.monday}`;
+      if (route.view === "areas") return "/team?vy=omraden";
+      if (route.view === "absences") return "/team?vy=franvaro";
       return "/team";
-    case "week":
-      return `/team/vecka?vecka=${route.monday}`;
+    }
     case "employee":
       return `/team/${route.id}`;
     case "presets":
       return "/team/passmallar";
+    case "followups":
+      return "/uppfoljningar";
     case "notes":
-      return "/anteckningar" + q({ anstalld: route.employeeId, uppgift: route.taskId });
+      return "/anteckningar" + q({ anstalld: route.employeeId, omrade: route.workAreaId, tag: route.tag });
     case "note":
-      return `/anteckningar/${route.id}` + q({ anstalld: route.employeeId, uppgift: route.taskId });
-    case "money":
-      return `/ekonomi?manad=${route.month}`;
-    case "budgets":
-      return `/ekonomi/budgetar?manad=${route.month}`;
-    case "categories":
-      return `/ekonomi/kategorier?manad=${route.month}`;
-    case "transactions":
-      return `/ekonomi/transaktioner?manad=${route.month}`;
+      return `/anteckningar/${route.id}` + q({ anstalld: route.employeeId, omrade: route.workAreaId, tag: route.tag });
   }
 }
 
 export function parentOf(route: Route, now = new Date()): Route {
-  const month = stockholmMonth(now);
+  const monday = mondayOf(stockholmToday(now));
   switch (route.name) {
     case "employee":
+      return { name: "team", view: "agents", monday };
     case "presets":
-    case "week":
-      return { name: "team" };
+      return { name: "team", view: "week", monday };
     case "note":
       return {
         name: "notes",
         ...(route.employeeId ? { employeeId: route.employeeId } : {}),
-        ...(route.taskId ? { taskId: route.taskId } : {}),
+        ...(route.workAreaId ? { workAreaId: route.workAreaId } : {}),
+        ...(route.tag ? { tag: route.tag } : {}),
       };
-    case "budgets":
-    case "transactions":
-      return { name: "money", month: route.month };
-    case "categories":
-      return { name: "budgets", month: route.month || month };
     default:
       return route;
   }
 }
 
 export function isTabRoute(route: Route): boolean {
-  return route.name === "today" || route.name === "team" || route.name === "week" || route.name === "notes" || route.name === "money";
+  return route.name === "today" || route.name === "team" || route.name === "followups" || route.name === "notes";
 }
 
-export function tabOf(route: Route): "today" | "team" | "notes" | "money" | null {
+export function tabOf(route: Route): "today" | "team" | "followups" | "notes" | null {
   if (route.name === "today") return "today";
-  if (route.name === "team" || route.name === "week" || route.name === "employee" || route.name === "presets") return "team";
+  if (route.name === "team" || route.name === "employee" || route.name === "presets") return "team";
+  if (route.name === "followups") return "followups";
   if (route.name === "notes" || route.name === "note") return "notes";
-  if (route.name === "money" || route.name === "budgets" || route.name === "categories" || route.name === "transactions") return "money";
   return null;
 }

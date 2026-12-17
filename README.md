@@ -1,6 +1,6 @@
 # Leo
 
-Private Swedish PWA for one team leader: today's tasks and shifts, the team schedule, notes, and a personal budget in SEK. The UI is `sv-SE` (Monday-first weeks, 24-hour time, Europe/Stockholm). Money is integer öre (`amountMinor`).
+Private Swedish PWA for Leo, a customer-service team leader. Idag, Team, Uppföljningar and Anteckningar: staffing by work area, absences, coaching, follow-ups and notes. The UI is `sv-SE` (Monday-first weeks, 24-hour time, Europe/Stockholm).
 
 ```
 api/     Fastify + Postgres REST API
@@ -39,7 +39,7 @@ Pushing to `main` runs [`.github/workflows/deploy-pages.yml`](.github/workflows/
 
 https://leogabous2-dotcom.github.io/Leo-app/
 
-There is no login and no database. Idag, Team, Anteckningar and Ekonomi stay in the phone's `localStorage`. On Ekonomi, under the private badge, a line says the data is on this device, and **Säkerhetskopia** at the bottom exports or imports a JSON file. Import asks `Ersätt all data på den här enheten?` before it replaces anything. In the repository, set Settings → Pages → Source to **GitHub Actions** once, before the first deploy. The default `npm --prefix web run build` (no `VITE_STORAGE_MODE`) still talks to `/api/v1`.
+There is no login and no database. Everything stays in the phone's `localStorage`. The gear on Idag opens **Säkerhetskopia**: “Sparat lokalt på den här enheten.”, **Exportera data** and **Importera data**. Import asks `Ersätt all data på den här enheten?` before it replaces anything. A built copy is committed under `docs/` for GitHub Pages. The default `npm --prefix web run build` (no `VITE_STORAGE_MODE`) still talks to `/api/v1`.
 
 ## Checks
 

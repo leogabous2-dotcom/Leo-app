@@ -53,14 +53,15 @@ export function EmptyState({ icon, title, body, action, secondary }: {
   );
 }
 
-export function Segmented<T extends string>({ label, value, onChange, options }: {
+export function Segmented<T extends string>({ label, value, onChange, options, dense }: {
   label: string;
   value: T;
   onChange: (v: T) => void;
   options: { value: T; label: string }[];
+  dense?: boolean;
 }) {
   return (
-    <div className="seg" role="group" aria-label={label}>
+    <div className={dense ? "seg dense" : "seg"} role="group" aria-label={label}>
       {options.map((o) => (
         <button key={o.value} type="button" aria-pressed={value === o.value} onClick={() => onChange(o.value)}>{o.label}</button>
       ))}
@@ -90,16 +91,6 @@ export function SearchField({ label, value, onChange }: { label: string; value: 
       <Icon name="search" size={20} />
       <input value={value} onChange={(e) => onChange(e.target.value)} placeholder={label} aria-label={label} type="search" />
     </label>
-  );
-}
-
-export function MonthSwitcher({ label, onPrev, onNext }: { label: string; onPrev: () => void; onNext: () => void }) {
-  return (
-    <div className="month-switch">
-      <button type="button" className="icon-btn" aria-label={t("money.prevMonth")} onClick={onPrev}>‹</button>
-      <span className="amount" style={{ fontWeight: 700, minWidth: 92, textAlign: "center" }}>{label}</span>
-      <button type="button" className="icon-btn" aria-label={t("money.nextMonth")} onClick={onNext}>›</button>
-    </div>
   );
 }
 

@@ -1,25 +1,17 @@
 import { ApiError } from "./errors";
 import type {
-  Budget, CalEvent, Category, Employee, EmployeeDetail, EmployeeWrite, Note, NoteWrite, Shift, ShiftTemplate,
-  ShiftWrite, Summary, Task, TaskPriority, TaskStatus, TaskWrite, Today, Transaction, TransactionWrite, TxKind, User,
+  Absence, AbsenceKind, AbsenceWrite, ChecklistState, ChecklistTemplateId, CoachingEntry, CoachingKind, CoachingWrite,
+  Employee, EmployeeWrite, FollowUp, FollowUpRepeat, FollowUpTag, FollowUpWrite, LeoApi, Note, NoteQuery, NoteTag, NoteWrite,
+  Shift, ShiftTemplate, ShiftWrite, SnoozeKind, Task, TaskPriority, TaskStatus, TaskWrite, TemplateWrite, User, WorkArea, WorkAreaWrite,
 } from "./types";
-import { addDays, addMonths, localDate, stockholmDateTime, stockholmMonth, stockholmToday } from "../lib/time";
+import {
+  SEEDED_AREAS, absencesOn, buildCoverage, bumpedOneOnOne, checklistDay, emptyChecklist, followUpsForToday, handoverSummary,
+  isChecklistItem, nextRemindAt, normalizeCaseId, oneOnOneView, reminderDue, shiftCoversDate, snoozeRemindAt, tasksForDate, withEnabled, withTick,
+} from "../lib/service";
+import { addDays, localDate, stockholmDateTime, stockholmToday } from "../lib/time";
 
-export const LOCAL_STORAGE_KEY = "leo.local.v1";
+export const LOCAL_STORAGE_KEY = "leo.local.v2";
 
-/** Same names as api/src/db/seed-data.ts. Seeded once, on the first local load. */
-const DEFAULT_CATEGORIES: { name: string; kind: TxKind }[] = [
-  { name: "Mat", kind: "expense" },
-  { name: "Restaurang", kind: "expense" },
-  { name: "Transport", kind: "expense" },
-  { name: "Boende", kind: "expense" },
-  { name: "Hälsa", kind: "expense" },
-  { name: "Nöje", kind: "expense" },
-  { name: "Övrigt", kind: "expense" },
-  { name: "Lön", kind: "income" },
-];
-
-/** Day shifts plus an overnight preset (end <= start, shown as 22:00–06:00 +1). */
 const DEFAULT_TEMPLATES: { name: string; startTime: string; endTime: string }[] = [
   { name: "Morgon", startTime: "07:00", endTime: "15:00" },
   { name: "Eftermiddag", startTime: "15:00", endTime: "23:00" },
@@ -28,8 +20,15 @@ const DEFAULT_TEMPLATES: { name: string; startTime: string; endTime: string }[] 
 
 const TIME = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
-const MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
 const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2})$/;
+
+const ABSENCE_KINDS = new Set<AbsenceKind>(["sick", "vab", "vacation", "leave", "other", "late"]);
+const COACHING_KINDS = new Set<CoachingKind>(["praise", "development", "one_on_one", "coaching"]);
+const REPEATS = new Set<FollowUpRepeat>(["none", "daily", "weekly", "biweekly", "every4weeks", "monthly"]);
+const FOLLOW_TAGS = new Set<FollowUpTag>(["escalation", "callback", "one_on_one", "handover"]);
+const NOTE_TAGS = new Set<NoteTag>(["one_on_one", "coaching", "escalation", "handover"]);
+const PRIORITIES = new Set<TaskPriority>(["low", "normal", "high"]);
+const STATUSES = new Set<TaskStatus>(["todo", "in_progress", "done"]);
 
 export interface KeyValueStorage {
   getItem(key: string): string | null;
@@ -37,18 +36,21 @@ export interface KeyValueStorage {
   removeItem(key: string): void;
 }
 
+type StoredEmployee = Omit<Employee, "daysSinceLastOneOnOne" | "oneOnOneOverdue">;
+
 type Db = {
-  version: 1;
+  version: 2;
   user: User;
-  employees: Employee[];
+  employees: StoredEmployee[];
+  workAreas: WorkArea[];
   shifts: Shift[];
+  absences: Absence[];
+  coaching: CoachingEntry[];
+  followUps: FollowUp[];
   tasks: Task[];
   notes: Note[];
-  categories: Category[];
-  transactions: Transaction[];
-  budgets: Budget[];
   templates: ShiftTemplate[];
-  events: CalEvent[];
+  checklist: ChecklistState;
 };
 
 function cmp(a: string, b: string): number {
@@ -75,18 +77,24 @@ function conflict(message: string, code: string): never {
   throw new ApiError(message, 409, code);
 }
 
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function reqString(v: unknown): v is string {
+  return typeof v === "string" && v.length > 0;
+}
+
 function assertDateOnly(v: string, field: string): string {
   if (!DATE_ONLY.test(v)) invalid("Förväntade ÅÅÅÅ-MM-DD", { [field]: "Förväntade ÅÅÅÅ-MM-DD" });
-  const [y, m, d] = v.split("-").map(Number) as [number, number, number];
+  const [ys, ms, ds] = v.split("-");
+  const y = Number(ys);
+  const m = Number(ms);
+  const d = Number(ds);
   const utc = new Date(Date.UTC(y, m - 1, d));
   if (utc.getUTCFullYear() !== y || utc.getUTCMonth() !== m - 1 || utc.getUTCDate() !== d) {
     invalid("Förväntade ÅÅÅÅ-MM-DD", { [field]: "Ogiltigt datum" });
   }
-  return v;
-}
-
-function assertMonth(v: string): string {
-  if (!MONTH.test(v)) invalid("Förväntade ÅÅÅÅ-MM", { month: "Förväntade ÅÅÅÅ-MM" });
   return v;
 }
 
@@ -106,7 +114,6 @@ function midnightIso(date: string): string {
   return stockholmDateTime(assertDateOnly(date, "dueAt"), "00:00").toISOString();
 }
 
-/** Dates are Stockholm midnights; timestamps are exclusive of the next millisecond, matching the API. */
 function lowerBound(v: string | undefined): number | undefined {
   if (!v) return undefined;
   return v.length === 10 ? stockholmDateTime(v, "00:00").getTime() : new Date(v).getTime();
@@ -123,163 +130,235 @@ function templateOut(t: ShiftTemplate): ShiftTemplate {
   return { ...t, startTime, endTime, overnight: endTime <= startTime };
 }
 
-function monthBounds(month: string): { start: string; next: string; days: string[] } {
-  const start = `${month}-01`;
-  const next = `${addMonths(month, 1)}-01`;
-  const days: string[] = [];
-  for (let d = start; d < next; d = addDays(d, 1)) days.push(d);
-  return { start, next, days };
+function nullableText(v: unknown): string | null {
+  if (v == null) return null;
+  if (typeof v !== "string") throw new Error("text");
+  const trimmed = v.trim();
+  return trimmed ? trimmed : null;
 }
 
-/**
- * Month summary in the API's shape. Budgets do not roll over: only rows for this
- * YYYY-MM count, and unspent room is not added to the next month.
- */
-function monthSummary(db: Db, month: string): Summary {
-  const { start, next, days } = monthBounds(month);
-  let income = 0;
-  let expenses = 0;
-  for (const tx of db.transactions) {
-    if (tx.occurredOn < start || tx.occurredOn >= next) continue;
-    if (tx.kind === "income") income += tx.amountMinor;
-    else expenses += tx.amountMinor;
-  }
-
-  const monthBudgets = db.budgets.filter((b) => b.month === month);
-  const limitByCategory = new Map<string, number>();
-  for (const b of monthBudgets) limitByCategory.set(b.categoryId, (limitByCategory.get(b.categoryId) ?? 0) + b.limitMinor);
-
-  const spentByCategory = new Map<string, number>();
-  let uncategorized = 0;
-  for (const tx of db.transactions) {
-    if (tx.kind !== "expense" || tx.occurredOn < start || tx.occurredOn >= next) continue;
-    if (!tx.categoryId) uncategorized += tx.amountMinor;
-    else spentByCategory.set(tx.categoryId, (spentByCategory.get(tx.categoryId) ?? 0) + tx.amountMinor);
-  }
-
-  const byCategory: Summary["byCategory"] = db.categories
-    .filter((c) => c.kind === "expense")
-    .map((c) => {
-      const spent = spentByCategory.get(c.id) ?? 0;
-      const limit = limitByCategory.has(c.id) ? limitByCategory.get(c.id)! : null;
-      return { c, spent, limit };
-    })
-    .filter((row) => !row.c.archived || row.spent > 0 || row.limit != null)
-    .sort((a, b) => cmp(a.c.name.toLowerCase(), b.c.name.toLowerCase()) || cmp(a.c.id, b.c.id))
-    .map((row) => ({
-      categoryId: row.c.id,
-      spent: row.spent,
-      limit: row.limit,
-      remaining: row.limit == null ? null : row.limit - row.spent,
-    }));
-  if (uncategorized > 0) byCategory.push({ categoryId: null, spent: uncategorized, limit: null, remaining: null });
-
-  const byDay = new Map<string, number>();
-  for (const tx of db.transactions) {
-    if (tx.kind !== "expense" || tx.occurredOn < start || tx.occurredOn >= next) continue;
-    byDay.set(tx.occurredOn, (byDay.get(tx.occurredOn) ?? 0) + tx.amountMinor);
-  }
-
-  return {
-    month,
-    income,
-    expenses,
-    net: income - expenses,
-    byCategory,
-    daily: days.map((date) => ({ date, spent: byDay.get(date) ?? 0 })),
-  };
+function minStaffOf(v: unknown, fallback = 1): number {
+  if (v == null || v === "") return fallback;
+  if (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v > 99) throw new Error("minStaff");
+  return v;
 }
 
-function monthBudgetSummary(db: Db, month: string): Today["monthBudgetSummary"] {
-  const summary = monthSummary(db, month);
-  const { start, next } = monthBounds(month);
-  const ids = new Set(db.budgets.filter((b) => b.month === month).map((b) => b.categoryId));
-  const totalLimit = db.budgets.filter((b) => b.month === month).reduce((sum, b) => sum + b.limitMinor, 0);
-  let budgetedSpent = 0;
-  for (const tx of db.transactions) {
-    if (tx.kind !== "expense" || !tx.categoryId || !ids.has(tx.categoryId)) continue;
-    if (tx.occurredOn < start || tx.occurredOn >= next) continue;
-    budgetedSpent += tx.amountMinor;
-  }
-  return {
-    month,
-    income: summary.income,
-    expenses: summary.expenses,
-    net: summary.net,
-    totalLimit,
-    budgetedSpent,
-    remaining: totalLimit - budgetedSpent,
-  };
+function staffCount(v: number | null | undefined, fallback = 1): number {
+  if (v == null) return fallback;
+  if (!Number.isInteger(v) || v < 0 || v > 99) invalid("Minsta bemanning måste vara ett heltal från 0 till 99", { minStaff: "Ogiltigt tal" });
+  return v;
 }
 
-function buildToday(db: Db, date: string): Today {
-  const start = stockholmDateTime(date, "00:00").getTime();
-  const end = stockholmDateTime(addDays(date, 1), "00:00").getTime();
-  const open = db.tasks.filter((t) => t.status !== "done" && t.dueAt);
-  const byDue = (a: Task, b: Task) => cmp(a.dueAt ?? "", b.dueAt ?? "") || cmp(a.createdAt, b.createdAt) || cmp(a.id, b.id);
-  const tasksDue = open.filter((t) => {
-    const ms = new Date(t.dueAt!).getTime();
-    return ms >= start && ms < end;
-  }).sort(byDue);
-  const overdueTasks = open.filter((t) => new Date(t.dueAt!).getTime() < start).sort(byDue);
-  const events = db.events.filter((ev) => {
-    const starts = new Date(ev.startsAt).getTime();
-    if (!(starts < end)) return false;
-    if (ev.endsAt) return new Date(ev.endsAt).getTime() > start;
-    return starts >= start;
-  }).sort((a, b) => cmp(a.startsAt, b.startsAt) || cmp(a.id, b.id));
-  const shifts = db.shifts.filter((s) => new Date(s.startsAt).getTime() < end && new Date(s.endsAt).getTime() > start)
-    .sort((a, b) => cmp(a.startsAt, b.startsAt) || cmp(a.id, b.id));
-  const spentToday = db.transactions
-    .filter((tx) => tx.kind === "expense" && tx.occurredOn === date)
-    .reduce((sum, tx) => sum + tx.amountMinor, 0);
-  return {
-    date,
-    tasksDue,
-    overdueTasks,
-    events,
-    shifts,
-    spentToday,
-    monthBudgetSummary: monthBudgetSummary(db, date.slice(0, 7)),
-  };
+function readCaseId(v: string | null | undefined): string | null {
+  const value = normalizeCaseId(v);
+  if (value && value.length > 40) invalid("Ärendenumret är för långt", { caseId: "Max 40 tecken" });
+  return value;
 }
 
-function resolveDue(
-  b: { dueAt?: string | null; allDay?: boolean },
-  existing?: { dueAt: string | null; allDay: boolean },
-): { dueAt?: string | null; allDay?: boolean } {
-  const allDay = b.allDay ?? existing?.allDay ?? false;
-  if (b.dueAt === null) return { dueAt: null, ...(b.allDay !== undefined ? { allDay } : {}) };
-  if (b.dueAt !== undefined) {
-    if (allDay) {
-      if (!DATE_ONLY.test(b.dueAt)) invalid("dueAt måste vara ÅÅÅÅ-MM-DD när allDay är true", { dueAt: "Förväntade ÅÅÅÅ-MM-DD" });
-      return { dueAt: midnightIso(b.dueAt), allDay: true };
+function caseIdOf(v: unknown): string | null {
+  if (v == null || v === "") return null;
+  if (typeof v !== "string") throw new Error("caseId");
+  const id = normalizeCaseId(v);
+  if (id && id.length > 40) throw new Error("caseId");
+  return id;
+}
+
+function stringList(v: unknown): string[] {
+  if (v == null) return [];
+  if (!Array.isArray(v) || v.some((item) => typeof item !== "string")) throw new Error("list");
+  return v as string[];
+}
+
+function parseChecklist(raw: unknown): ChecklistState {
+  const base = emptyChecklist();
+  if (!isRecord(raw)) throw new Error("checklist");
+  const enabled = isRecord(raw.enabled) ? raw.enabled : {};
+  base.enabled.morning = enabled.morning !== false;
+  base.enabled.handover = enabled.handover !== false;
+  if (raw.ticks != null) {
+    if (!isRecord(raw.ticks)) throw new Error("ticks");
+    for (const [date, ids] of Object.entries(raw.ticks)) {
+      if (!DATE_ONLY.test(date) || !Array.isArray(ids) || ids.some((item) => typeof item !== "string")) throw new Error("ticks");
+      base.ticks[date] = (ids as string[]).filter((item) => isChecklistItem(item));
     }
-    if (DATE_ONLY.test(b.dueAt)) invalid("dueAt måste vara en tidsstämpel om inte allDay är true", { dueAt: "Förväntade en ISO 8601-tidsstämpel" });
-    return { dueAt: instantIso(b.dueAt, "dueAt"), allDay: false };
   }
-  if (b.allDay !== undefined && existing) {
-    if (!existing.dueAt) return { allDay };
-    if (allDay) return { allDay: true, dueAt: midnightIso(localDate(new Date(existing.dueAt))) };
-    return { allDay: false };
+  return base;
+}
+
+function badBackup(): never {
+  throw new ApiError("Filen är inte en giltig säkerhetskopia.", 422, "invalid_backup");
+}
+
+export function parseBackup(raw: unknown): Db {
+  try {
+    if (!isRecord(raw) || raw.version !== 2) badBackup();
+    const userRaw = raw.user;
+    if (!isRecord(userRaw) || !reqString(userRaw.id) || typeof userRaw.name !== "string") badBackup();
+    const user: User = {
+      id: userRaw.id,
+      email: typeof userRaw.email === "string" ? userRaw.email : "leo@denna-enhet",
+      name: userRaw.name,
+      role: "owner",
+      currency: "SEK",
+      timezone: "Europe/Stockholm",
+      createdAt: typeof userRaw.createdAt === "string" ? userRaw.createdAt : nowIso(),
+    };
+    const employees = asArray(raw.employees).map((row) => {
+      if (!isRecord(row) || !reqString(row.id) || typeof row.name !== "string") throw new Error("employee");
+      return {
+        id: row.id,
+        name: row.name,
+        roleTitle: nullableText(row.roleTitle),
+        phone: nullableText(row.phone),
+        email: nullableText(row.email),
+        active: row.active !== false,
+        startedOn: typeof row.startedOn === "string" ? row.startedOn : null,
+        skills: typeof row.skills === "string" ? row.skills : "",
+        goals: typeof row.goals === "string" ? row.goals : "",
+        workAreaIds: stringList(row.workAreaIds),
+        lastOneOnOneOn: typeof row.lastOneOnOneOn === "string" ? row.lastOneOnOneOn : null,
+        oneOnOneIntervalDays: typeof row.oneOnOneIntervalDays === "number" && row.oneOnOneIntervalDays > 0 ? row.oneOnOneIntervalDays : 14,
+        createdAt: typeof row.createdAt === "string" ? row.createdAt : nowIso(),
+        updatedAt: typeof row.updatedAt === "string" ? row.updatedAt : nowIso(),
+      };
+    });
+    const workAreas = asArray(raw.workAreas).map((row, index) => {
+      if (!isRecord(row) || !reqString(row.id) || typeof row.name !== "string") throw new Error("area");
+      return {
+        id: row.id,
+        name: row.name,
+        minStaff: minStaffOf(row.minStaff, 1),
+        archived: row.archived === true,
+        sort: typeof row.sort === "number" ? row.sort : index,
+        createdAt: typeof row.createdAt === "string" ? row.createdAt : nowIso(),
+      };
+    });
+    const shifts = asArray(raw.shifts).map((row) => {
+      if (!isRecord(row) || !reqString(row.id) || !reqString(row.employeeId) || typeof row.startsAt !== "string" || typeof row.endsAt !== "string") {
+        throw new Error("shift");
+      }
+      return {
+        id: row.id,
+        employeeId: row.employeeId,
+        startsAt: row.startsAt,
+        endsAt: row.endsAt,
+        workAreaId: typeof row.workAreaId === "string" ? row.workAreaId : null,
+        note: nullableText(row.note),
+      };
+    });
+    const absences = asArray(raw.absences).map((row) => {
+      if (!isRecord(row) || !reqString(row.id) || !reqString(row.employeeId) || typeof row.startsOn !== "string" || typeof row.endsOn !== "string") {
+        throw new Error("absence");
+      }
+      if (!ABSENCE_KINDS.has(row.kind as AbsenceKind)) throw new Error("absence");
+      return {
+        id: row.id,
+        employeeId: row.employeeId,
+        kind: row.kind as AbsenceKind,
+        startsOn: row.startsOn,
+        endsOn: row.endsOn,
+        note: nullableText(row.note),
+        createdAt: typeof row.createdAt === "string" ? row.createdAt : nowIso(),
+      };
+    });
+    const coaching = asArray(raw.coaching).map((row) => {
+      if (!isRecord(row) || !reqString(row.id) || !reqString(row.employeeId) || typeof row.body !== "string" || typeof row.occurredAt !== "string") {
+        throw new Error("coaching");
+      }
+      if (!COACHING_KINDS.has(row.kind as CoachingKind)) throw new Error("coaching");
+      return {
+        id: row.id,
+        employeeId: row.employeeId,
+        kind: row.kind as CoachingKind,
+        body: row.body,
+        occurredAt: row.occurredAt,
+        createdAt: typeof row.createdAt === "string" ? row.createdAt : nowIso(),
+      };
+    });
+    const followUps = asArray(raw.followUps).map((row) => {
+      if (!isRecord(row) || !reqString(row.id) || typeof row.title !== "string" || typeof row.remindAt !== "string") throw new Error("follow");
+      const remindAt = row.remindAt;
+      if (!REPEATS.has((row.repeat ?? "none") as FollowUpRepeat)) throw new Error("follow");
+      if (row.tag != null && !FOLLOW_TAGS.has(row.tag as FollowUpTag)) throw new Error("follow");
+      return {
+        id: row.id,
+        title: row.title,
+        remindAt,
+        allDay: row.allDay !== false,
+        employeeId: typeof row.employeeId === "string" ? row.employeeId : null,
+        workAreaId: typeof row.workAreaId === "string" ? row.workAreaId : null,
+        repeat: (row.repeat ?? "none") as FollowUpRepeat,
+        tag: (row.tag ?? null) as FollowUpTag | null,
+        caseId: caseIdOf(row.caseId),
+        done: row.done === true,
+        completedAt: typeof row.completedAt === "string" ? row.completedAt : null,
+        createdAt: typeof row.createdAt === "string" ? row.createdAt : nowIso(),
+        updatedAt: typeof row.updatedAt === "string" ? row.updatedAt : nowIso(),
+      };
+    });
+    const tasks = asArray(raw.tasks).map((row) => {
+      if (!isRecord(row) || !reqString(row.id) || typeof row.title !== "string") throw new Error("task");
+      return {
+        id: row.id,
+        assigneeId: typeof row.assigneeId === "string" ? row.assigneeId : null,
+        title: row.title,
+        description: nullableText(row.description),
+        status: STATUSES.has(row.status as TaskStatus) ? row.status as TaskStatus : "todo",
+        priority: PRIORITIES.has(row.priority as TaskPriority) ? row.priority as TaskPriority : "normal",
+        dueAt: typeof row.dueAt === "string" ? row.dueAt : null,
+        allDay: row.allDay === true,
+        completedAt: typeof row.completedAt === "string" ? row.completedAt : null,
+        createdAt: typeof row.createdAt === "string" ? row.createdAt : nowIso(),
+        updatedAt: typeof row.updatedAt === "string" ? row.updatedAt : nowIso(),
+      };
+    });
+    const notes = asArray(raw.notes).map((row) => {
+      if (!isRecord(row) || !reqString(row.id) || typeof row.body !== "string") throw new Error("note");
+      if (row.tag != null && !NOTE_TAGS.has(row.tag as NoteTag)) throw new Error("note");
+      return {
+        id: row.id,
+        employeeId: typeof row.employeeId === "string" ? row.employeeId : null,
+        workAreaId: typeof row.workAreaId === "string" ? row.workAreaId : null,
+        tag: (row.tag ?? null) as NoteTag | null,
+        title: nullableText(row.title),
+        body: row.body,
+        pinned: row.pinned === true,
+        createdAt: typeof row.createdAt === "string" ? row.createdAt : nowIso(),
+        updatedAt: typeof row.updatedAt === "string" ? row.updatedAt : nowIso(),
+      };
+    });
+    const templates = asArray(raw.templates).map((row) => {
+      if (!isRecord(row) || !reqString(row.id) || typeof row.name !== "string" || typeof row.startTime !== "string" || typeof row.endTime !== "string") {
+        throw new Error("template");
+      }
+      return templateOut({
+        id: row.id,
+        name: row.name,
+        startTime: row.startTime,
+        endTime: row.endTime,
+        overnight: false,
+        location: nullableText(row.location),
+        createdAt: typeof row.createdAt === "string" ? row.createdAt : nowIso(),
+      });
+    });
+    return {
+      version: 2,
+      user,
+      employees,
+      workAreas,
+      shifts,
+      absences,
+      coaching,
+      followUps,
+      tasks,
+      notes,
+      templates,
+      checklist: parseChecklist(raw.checklist),
+    };
+  } catch (err) {
+    if (err instanceof ApiError) throw err;
+    badBackup();
   }
-  return b.allDay !== undefined ? { allDay } : {};
-}
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-  return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
-function reqString(v: unknown): string | undefined {
-  return typeof v === "string" && v ? v : undefined;
-}
-
-function nullableString(v: unknown): string | null {
-  return typeof v === "string" ? v : null;
-}
-
-function reqBool(v: unknown): boolean | undefined {
-  return typeof v === "boolean" ? v : undefined;
 }
 
 function asArray(v: unknown): unknown[] {
@@ -287,141 +366,15 @@ function asArray(v: unknown): unknown[] {
   return v;
 }
 
-/** Accepts an export of this store. Rejects anything that is not version 1. */
-export function parseBackup(raw: unknown): Db {
-  if (!isRecord(raw) || raw.version !== 1 || !isRecord(raw.user)) throw new Error("backup");
-  const user = raw.user;
-  const role = user.role === "owner" || user.role === "employee" ? user.role : undefined;
-  const idStr = reqString(user.id);
-  const email = reqString(user.email);
-  const name = reqString(user.name);
-  if (!idStr || !email || !name || !role) throw new Error("user");
-  const db: Db = {
-    version: 1,
-    user: {
-      id: idStr,
-      email,
-      name,
-      role,
-      currency: typeof user.currency === "string" && user.currency ? user.currency : "SEK",
-      timezone: typeof user.timezone === "string" && user.timezone ? user.timezone : "Europe/Stockholm",
-      createdAt: typeof user.createdAt === "string" ? user.createdAt : nowIso(),
-    },
-    employees: asArray(raw.employees).map((row) => {
-      if (!isRecord(row) || !reqString(row.id) || typeof row.name !== "string" || typeof row.active !== "boolean") throw new Error("employee");
-      return {
-        id: row.id as string,
-        name: row.name,
-        roleTitle: nullableString(row.roleTitle),
-        phone: nullableString(row.phone),
-        email: nullableString(row.email),
-        active: row.active,
-        startedOn: nullableString(row.startedOn),
-        createdAt: typeof row.createdAt === "string" ? row.createdAt : nowIso(),
-        updatedAt: typeof row.updatedAt === "string" ? row.updatedAt : nowIso(),
-      };
-    }),
-    shifts: asArray(raw.shifts).map((row) => {
-      if (!isRecord(row) || !reqString(row.id) || !reqString(row.employeeId) || !reqString(row.startsAt) || !reqString(row.endsAt)) throw new Error("shift");
-      return {
-        id: row.id as string,
-        employeeId: row.employeeId as string,
-        startsAt: row.startsAt as string,
-        endsAt: row.endsAt as string,
-        location: nullableString(row.location),
-        note: nullableString(row.note),
-      };
-    }),
-    tasks: asArray(raw.tasks).map((row) => {
-      if (!isRecord(row) || !reqString(row.id) || typeof row.title !== "string" || reqBool(row.allDay) === undefined) throw new Error("task");
-      const status: TaskStatus = row.status === "todo" || row.status === "in_progress" || row.status === "done" ? row.status : "todo";
-      const priority: TaskPriority = row.priority === "low" || row.priority === "normal" || row.priority === "high" ? row.priority : "normal";
-      return {
-        id: row.id as string,
-        assigneeId: reqString(row.assigneeId) ?? null,
-        title: row.title,
-        description: nullableString(row.description),
-        status,
-        priority,
-        dueAt: typeof row.dueAt === "string" ? row.dueAt : null,
-        allDay: row.allDay as boolean,
-        completedAt: typeof row.completedAt === "string" ? row.completedAt : null,
-        createdAt: typeof row.createdAt === "string" ? row.createdAt : nowIso(),
-        updatedAt: typeof row.updatedAt === "string" ? row.updatedAt : nowIso(),
-      };
-    }),
-    notes: asArray(raw.notes).map((row) => {
-      if (!isRecord(row) || !reqString(row.id) || typeof row.body !== "string") throw new Error("note");
-      return {
-        id: row.id as string,
-        employeeId: reqString(row.employeeId) ?? null,
-        taskId: reqString(row.taskId) ?? null,
-        title: nullableString(row.title),
-        body: row.body,
-        pinned: row.pinned === true,
-        createdAt: typeof row.createdAt === "string" ? row.createdAt : nowIso(),
-        updatedAt: typeof row.updatedAt === "string" ? row.updatedAt : nowIso(),
-      };
-    }),
-    categories: asArray(raw.categories).map((row) => {
-      if (!isRecord(row) || !reqString(row.id) || typeof row.name !== "string" || (row.kind !== "income" && row.kind !== "expense")) throw new Error("category");
-      return {
-        id: row.id as string,
-        name: row.name,
-        kind: row.kind,
-        color: nullableString(row.color),
-        icon: nullableString(row.icon),
-        archived: row.archived === true,
-      };
-    }),
-    transactions: asArray(raw.transactions).map((row) => {
-      if (!isRecord(row) || !reqString(row.id) || (row.kind !== "income" && row.kind !== "expense")) throw new Error("transaction");
-      if (typeof row.amountMinor !== "number" || !Number.isSafeInteger(row.amountMinor) || typeof row.occurredOn !== "string") throw new Error("transaction");
-      return {
-        id: row.id as string,
-        categoryId: reqString(row.categoryId) ?? null,
-        kind: row.kind,
-        amountMinor: row.amountMinor,
-        occurredOn: row.occurredOn,
-        description: nullableString(row.description),
-        source: typeof row.source === "string" && row.source ? row.source : "manual",
-        externalRef: nullableString(row.externalRef),
-        createdAt: typeof row.createdAt === "string" ? row.createdAt : nowIso(),
-      };
-    }),
-    budgets: asArray(raw.budgets).map((row) => {
-      if (!isRecord(row) || !reqString(row.id) || !reqString(row.categoryId) || typeof row.month !== "string") throw new Error("budget");
-      if (typeof row.limitMinor !== "number" || !Number.isSafeInteger(row.limitMinor)) throw new Error("budget");
-      return { id: row.id as string, categoryId: row.categoryId as string, month: row.month.slice(0, 7), limitMinor: row.limitMinor };
-    }),
-    templates: asArray(raw.templates).map((row) => {
-      if (!isRecord(row) || !reqString(row.id) || typeof row.name !== "string" || typeof row.startTime !== "string" || typeof row.endTime !== "string") throw new Error("template");
-      return templateOut({
-        id: row.id as string,
-        name: row.name,
-        startTime: row.startTime,
-        endTime: row.endTime,
-        overnight: false,
-        location: nullableString(row.location),
-        createdAt: typeof row.createdAt === "string" ? row.createdAt : nowIso(),
-      });
-    }),
-    events: raw.events === undefined ? [] : asArray(raw.events).map((row) => {
-      if (!isRecord(row) || !reqString(row.id) || typeof row.title !== "string" || typeof row.startsAt !== "string") throw new Error("event");
-      return {
-        id: row.id as string,
-        title: row.title,
-        startsAt: row.startsAt,
-        endsAt: typeof row.endsAt === "string" ? row.endsAt : null,
-        location: nullableString(row.location),
-        description: nullableString(row.description),
-      };
-    }),
-  };
-  return db;
+function presentEmployee(employee: StoredEmployee, today = stockholmToday()): Employee {
+  return { ...employee, ...oneOnOneView(employee.lastOneOnOneOn, employee.oneOnOneIntervalDays, today) };
 }
 
-export function createLocalApi(storage?: KeyValueStorage) {
+export function createLocalApi(storage?: KeyValueStorage): {
+  api: LeoApi;
+  exportBackup: () => Promise<string>;
+  importBackup: (text: string) => Promise<void>;
+} {
   function kv(): KeyValueStorage {
     if (storage) return storage;
     const ls = globalThis.localStorage;
@@ -440,8 +393,8 @@ export function createLocalApi(storage?: KeyValueStorage) {
 
   function seed(): Db {
     const stamp = nowIso();
-    const db: Db = {
-      version: 1,
+    return {
+      version: 2,
       user: {
         id: id(),
         email: "leo@denna-enhet",
@@ -452,24 +405,24 @@ export function createLocalApi(storage?: KeyValueStorage) {
         createdAt: stamp,
       },
       employees: [],
+      workAreas: SEEDED_AREAS.map((name, sort) => ({ id: id(), name, minStaff: 1, archived: false, sort, createdAt: stamp })),
       shifts: [],
+      absences: [],
+      coaching: [],
+      followUps: [],
       tasks: [],
       notes: [],
-      categories: DEFAULT_CATEGORIES.map((c) => ({ id: id(), name: c.name, kind: c.kind, color: null, icon: null, archived: false })),
-      transactions: [],
-      budgets: [],
-      templates: DEFAULT_TEMPLATES.map((t) => templateOut({
+      templates: DEFAULT_TEMPLATES.map((tpl) => templateOut({
         id: id(),
-        name: t.name,
-        startTime: normTime(t.startTime, "startTime"),
-        endTime: normTime(t.endTime, "endTime"),
+        name: tpl.name,
+        startTime: normTime(tpl.startTime, "startTime"),
+        endTime: normTime(tpl.endTime, "endTime"),
         overnight: false,
         location: null,
         createdAt: stamp,
       })),
-      events: [],
+      checklist: emptyChecklist(),
     };
-    return db;
   }
 
   function read(): Db {
@@ -481,12 +434,12 @@ export function createLocalApi(storage?: KeyValueStorage) {
     }
     try {
       return parseBackup(JSON.parse(text) as unknown);
-    } catch {
+    } catch (err) {
+      if (err instanceof ApiError) throw err;
       throw new ApiError("Kunde inte läsa datan på enheten.", 500, "storage_corrupt");
     }
   }
 
-  // Serialise read-modify-write so parallel saves (for example twelve budget months) cannot clobber each other.
   let chain: Promise<unknown> = Promise.resolve();
   function exclusive<T>(fn: () => T): Promise<T> {
     const run = chain.then(() => fn());
@@ -496,36 +449,16 @@ export function createLocalApi(storage?: KeyValueStorage) {
 
   function requireEmployee(db: Db, employeeId: string | null | undefined, field = "employeeId") {
     if (!employeeId) return;
-    if (!db.employees.some((e) => e.id === employeeId)) invalid("Okänd anställd", { [field]: "Den anställda hittades inte" });
+    if (!db.employees.some((employee) => employee.id === employeeId)) invalid("Okänd agent", { [field]: "Agenten hittades inte" });
   }
 
-  function requireTask(db: Db, taskId: string | null | undefined) {
-    if (!taskId) return;
-    if (!db.tasks.some((t) => t.id === taskId)) invalid("Okänd uppgift", { taskId: "Uppgiften hittades inte" });
+  function requireArea(db: Db, areaId: string | null | undefined, field = "workAreaId") {
+    if (!areaId) return;
+    if (!db.workAreas.some((area) => area.id === areaId)) invalid("Okänt arbetsområde", { [field]: "Arbetsområdet hittades inte" });
   }
 
-  function categoryById(db: Db, categoryId: string): Category {
-    const cat = db.categories.find((c) => c.id === categoryId);
-    if (!cat) invalid("Okänd kategori", { categoryId: "Kategorin hittades inte" });
-    return cat;
-  }
-
-  function assertKind(cat: Category, kind: TxKind) {
-    if (cat.kind !== kind) {
-      invalid(
-        `Kategorin är en ${cat.kind === "income" ? "inkomst" : "utgift"}skategori och kan inte användas för den här transaktionen`,
-        { categoryId: "Kategorins typ stämmer inte med transaktionens typ" },
-        "category_kind_mismatch",
-      );
-    }
-  }
-
-  function assertNoOverlap(db: Db, employeeId: string, startsAt: string, endsAt: string, excludeId?: string) {
-    const start = new Date(startsAt).getTime();
-    const end = new Date(endsAt).getTime();
-    const hit = db.shifts.some((s) => s.employeeId === employeeId && s.id !== excludeId
-      && new Date(s.startsAt).getTime() < end && new Date(s.endsAt).getTime() > start);
-    if (hit) conflict("Skiftet överlappar ett annat skift för den anställda", "shift_overlap");
+  function requireAreas(db: Db, ids: string[]) {
+    for (const areaId of ids) requireArea(db, areaId, "workAreaIds");
   }
 
   function cleanEmail(v: string | null | undefined): string | null | undefined {
@@ -536,18 +469,36 @@ export function createLocalApi(storage?: KeyValueStorage) {
     return email;
   }
 
+  function assertNoOverlap(db: Db, employeeId: string, startsAt: string, endsAt: string, excludeId?: string) {
+    const start = new Date(startsAt).getTime();
+    const end = new Date(endsAt).getTime();
+    if (!(end > start)) invalid("Sluttid måste vara efter starttid", { endsAt: "Sluttid måste vara efter starttid" }, "shift_times");
+    const hit = db.shifts.some((shift) => shift.employeeId === employeeId && shift.id !== excludeId
+      && new Date(shift.startsAt).getTime() < end && new Date(shift.endsAt).getTime() > start);
+    if (hit) conflict("Skiftet överlappar ett annat skift för agenten", "shift_overlap");
+  }
+
+  function resolveDue(body: { dueAt?: string | null; allDay?: boolean }, existing?: { dueAt: string | null; allDay: boolean }): { dueAt?: string | null; allDay?: boolean } {
+    if (body.dueAt === undefined && body.allDay === undefined) return {};
+    const allDay = body.allDay ?? existing?.allDay ?? false;
+    const dueAt = body.dueAt === undefined ? existing?.dueAt ?? null : body.dueAt;
+    if (dueAt == null) return { dueAt: null, allDay };
+    if (allDay || dueAt.length === 10) {
+      const date = dueAt.length === 10 ? assertDateOnly(dueAt, "dueAt") : localDate(new Date(instantIso(dueAt, "dueAt")));
+      return { dueAt: midnightIso(date), allDay };
+    }
+    return { dueAt: instantIso(dueAt, "dueAt"), allDay: false };
+  }
+
   function sortEmployees(rows: Employee[]): Employee[] {
-    return rows.slice().sort((a, b) => cmp(a.name.toLowerCase(), b.name.toLowerCase()) || cmp(a.id, b.id));
+    return rows.slice().sort((a, b) => cmp(a.name.toLocaleLowerCase("sv"), b.name.toLocaleLowerCase("sv")) || cmp(a.id, b.id));
   }
 
   function sortTasks(rows: Task[]): Task[] {
     return rows.slice().sort((a, b) => {
       if (a.dueAt == null && b.dueAt != null) return 1;
       if (a.dueAt != null && b.dueAt == null) return -1;
-      if (a.dueAt && b.dueAt) {
-        const c = cmp(a.dueAt, b.dueAt);
-        if (c) return c;
-      }
+      if (a.dueAt && b.dueAt && a.dueAt !== b.dueAt) return cmp(a.dueAt, b.dueAt);
       return cmp(a.createdAt, b.createdAt) || cmp(a.id, b.id);
     });
   }
@@ -559,19 +510,146 @@ export function createLocalApi(storage?: KeyValueStorage) {
     });
   }
 
-  const api = {
+  function noteMatches(note: Note, query?: NoteQuery): boolean {
+    if (!query) return true;
+    if (query.employeeId && note.employeeId !== query.employeeId) return false;
+    if (query.workAreaId && note.workAreaId !== query.workAreaId) return false;
+    if (query.tag && note.tag !== query.tag) return false;
+    if (query.q) {
+      const hay = `${note.title ?? ""} ${note.body}`.toLocaleLowerCase("sv");
+      if (!hay.includes(query.q.trim().toLocaleLowerCase("sv"))) return false;
+    }
+    return true;
+  }
+
+  function bumpOneOnOne(db: Db, employeeId: string | null | undefined) {
+    if (!employeeId) return;
+    const employee = db.employees.find((row) => row.id === employeeId);
+    if (!employee) return;
+    const next = bumpedOneOnOne(employee.lastOneOnOneOn, stockholmToday());
+    if (next !== employee.lastOneOnOneOn) {
+      employee.lastOneOnOneOn = next;
+      employee.updatedAt = nowIso();
+    }
+  }
+
+  function finishFollowUp(db: Db, row: FollowUp, stamp = nowIso()): FollowUp | null {
+    if (row.done) return null;
+    row.done = true;
+    row.completedAt = stamp;
+    row.updatedAt = stamp;
+    if (row.tag === "one_on_one") bumpOneOnOne(db, row.employeeId);
+    const upcoming = nextRemindAt(row);
+    if (!upcoming) return null;
+    const next: FollowUp = {
+      ...row,
+      id: id(),
+      remindAt: upcoming.remindAt,
+      allDay: upcoming.allDay,
+      done: false,
+      completedAt: null,
+      createdAt: stamp,
+      updatedAt: stamp,
+    };
+    db.followUps.push(next);
+    return next;
+  }
+
+  function detail(db: Db, employee: StoredEmployee) {
+    const now = Date.now();
+    const full = presentEmployee(employee);
+    return {
+      ...full,
+      upcomingShifts: db.shifts
+        .filter((shift) => shift.employeeId === employee.id && new Date(shift.endsAt).getTime() > now)
+        .sort((a, b) => cmp(a.startsAt, b.startsAt) || cmp(a.id, b.id))
+        .slice(0, 50),
+      openTasks: sortTasks(db.tasks.filter((task) => task.assigneeId === employee.id && task.status !== "done")).slice(0, 100),
+      latestNotes: sortNotes(db.notes.filter((note) => note.employeeId === employee.id)).slice(0, 20),
+      coaching: db.coaching
+        .filter((row) => row.employeeId === employee.id)
+        .sort((a, b) => cmp(b.occurredAt, a.occurredAt) || cmp(b.id, a.id))
+        .slice(0, 50),
+      absences: db.absences
+        .filter((row) => row.employeeId === employee.id)
+        .sort((a, b) => cmp(b.startsOn, a.startsOn) || cmp(b.id, a.id))
+        .slice(0, 30),
+      openFollowUps: db.followUps
+        .filter((row) => row.employeeId === employee.id && !row.done)
+        .sort((a, b) => cmp(a.remindAt, b.remindAt) || cmp(a.id, b.id))
+        .slice(0, 20),
+    };
+  }
+
+  function insertFollowUp(db: Db, body: FollowUpWrite, stamp = nowIso()): FollowUp {
+    const title = body.title?.trim() ?? "";
+    if (!title) invalid("Skriv en titel", { title: "Obligatoriskt" });
+    requireEmployee(db, body.employeeId);
+    requireArea(db, body.workAreaId);
+    if (body.repeat !== undefined && !REPEATS.has(body.repeat)) invalid("Ogiltig upprepning", { repeat: "Ogiltig upprepning" });
+    if (body.tag && !FOLLOW_TAGS.has(body.tag)) invalid("Ogiltig tagg", { tag: "Ogiltig tagg" });
+    const allDay = body.allDay ?? (body.remindAt == null || body.remindAt.length === 10);
+    const due = resolveDue({ dueAt: body.remindAt ?? stockholmToday(), allDay });
+    const row: FollowUp = {
+      id: id(),
+      title,
+      remindAt: due.dueAt ?? midnightIso(stockholmToday()),
+      allDay: due.allDay ?? true,
+      employeeId: body.employeeId ?? null,
+      workAreaId: body.workAreaId ?? null,
+      repeat: body.repeat ?? "none",
+      tag: body.tag ?? null,
+      caseId: readCaseId(body.caseId),
+      done: false,
+      completedAt: null,
+      createdAt: stamp,
+      updatedAt: stamp,
+    };
+    db.followUps.push(row);
+    return row;
+  }
+
+  const api: LeoApi = {
     me: () => exclusive(() => ({ user: read().user })),
-    login: (_email: string, _password: string) => exclusive(() => ({ user: read().user })),
+    login: () => exclusive(() => ({ user: read().user })),
     logout: () => exclusive(() => undefined),
     logoutAll: () => exclusive(() => undefined),
 
-    today: (date?: string) => exclusive(() => buildToday(read(), date ? assertDateOnly(date, "date") : stockholmToday())),
+    today: (date) => exclusive(() => {
+      const db = read();
+      const day = date ? assertDateOnly(date, "date") : stockholmToday();
+      const employees = db.employees.map((employee) => presentEmployee(employee, day));
+      const tasks = tasksForDate(db.tasks, day);
+      return {
+        date: day,
+        followUps: followUpsForToday(db.followUps, day),
+        areas: buildCoverage(db.workAreas, db.shifts, db.absences, employees, day),
+        absences: absencesOn(db.absences, day),
+        tasksDue: tasks.due,
+        overdueTasks: tasks.overdue,
+        shifts: db.shifts.filter((shift) => shiftCoversDate(shift, day)).sort((a, b) => cmp(a.startsAt, b.startsAt)),
+      };
+    }),
+
+    handover: (date) => exclusive(() => {
+      const db = read();
+      const day = date ? assertDateOnly(date, "date") : stockholmToday();
+      return handoverSummary({
+        date: day,
+        employees: db.employees.map((employee) => presentEmployee(employee, day)),
+        shifts: db.shifts,
+        workAreas: db.workAreas,
+        absences: db.absences,
+        followUps: db.followUps,
+      });
+    }),
 
     tasks: () => exclusive(() => sortTasks(read().tasks)),
-    createTask: (body: TaskWrite) => exclusive(() => {
+    createTask: (body) => exclusive(() => {
       const db = read();
       const title = body.title?.trim() ?? "";
       if (!title) invalid("Skriv en titel", { title: "Obligatoriskt" });
+      if (body.priority !== undefined && !PRIORITIES.has(body.priority)) invalid("Ogiltig prioritet", { priority: "Ogiltig prioritet" });
       requireEmployee(db, body.assigneeId, "assigneeId");
       const due = resolveDue(body);
       const stamp = nowIso();
@@ -592,9 +670,9 @@ export function createLocalApi(storage?: KeyValueStorage) {
       write(db);
       return task;
     }),
-    patchTask: (taskId: string, body: TaskWrite) => exclusive(() => {
+    patchTask: (taskId, body) => exclusive(() => {
       const db = read();
-      const existing = db.tasks.find((t) => t.id === taskId);
+      const existing = db.tasks.find((task) => task.id === taskId);
       if (!existing) missing("Uppgiften");
       if (body.assigneeId !== undefined) requireEmployee(db, body.assigneeId, "assigneeId");
       if (body.title !== undefined) {
@@ -603,12 +681,16 @@ export function createLocalApi(storage?: KeyValueStorage) {
         existing.title = title;
       }
       if (body.description !== undefined) existing.description = body.description;
-      if (body.priority !== undefined) existing.priority = body.priority;
+      if (body.priority !== undefined) {
+        if (!PRIORITIES.has(body.priority)) invalid("Ogiltig prioritet", { priority: "Ogiltig prioritet" });
+        existing.priority = body.priority;
+      }
       const due = resolveDue(body, existing);
       if (due.dueAt !== undefined) existing.dueAt = due.dueAt;
       if (due.allDay !== undefined) existing.allDay = due.allDay;
       if (body.assigneeId !== undefined) existing.assigneeId = body.assigneeId;
       if (body.status !== undefined) {
+        if (!STATUSES.has(body.status)) invalid("Ogiltig status", { status: "Ogiltig status" });
         const wasDone = existing.status === "done";
         existing.status = body.status;
         if (body.status === "done") existing.completedAt = wasDone ? existing.completedAt : nowIso();
@@ -618,388 +700,493 @@ export function createLocalApi(storage?: KeyValueStorage) {
       write(db);
       return existing;
     }),
-    deleteTask: (taskId: string) => exclusive(() => {
+    deleteTask: (taskId) => exclusive(() => {
       const db = read();
       const before = db.tasks.length;
-      db.tasks = db.tasks.filter((t) => t.id !== taskId);
+      db.tasks = db.tasks.filter((task) => task.id !== taskId);
       if (db.tasks.length === before) missing("Uppgiften");
-      db.notes = db.notes.filter((n) => n.taskId !== taskId);
       write(db);
     }),
 
-    employees: (query?: { active?: "true" | "false" }) => exclusive(() => {
-      const rows = read().employees.filter((e) => {
-        if (query?.active === "true") return e.active;
-        if (query?.active === "false") return !e.active;
+    employees: (query) => exclusive(() => {
+      const db = read();
+      const rows = db.employees.filter((employee) => {
+        if (query?.active === "true") return employee.active;
+        if (query?.active === "false") return !employee.active;
         return true;
-      });
+      }).map((employee) => presentEmployee(employee));
       return sortEmployees(rows);
     }),
-    employee: (employeeId: string) => exclusive(() => {
+    employee: (employeeId) => exclusive(() => {
       const db = read();
-      const employee = db.employees.find((e) => e.id === employeeId);
-      if (!employee) missing("Den anställda");
-      const now = Date.now();
-      const upcomingShifts = db.shifts
-        .filter((s) => s.employeeId === employeeId && new Date(s.endsAt).getTime() > now)
-        .sort((a, b) => cmp(a.startsAt, b.startsAt) || cmp(a.id, b.id))
-        .slice(0, 50);
-      const openTasks = sortTasks(db.tasks.filter((t) => t.assigneeId === employeeId && t.status !== "done")).slice(0, 100);
-      const latestNotes = sortNotes(db.notes.filter((n) => n.employeeId === employeeId)).slice(0, 20);
-      const detail: EmployeeDetail = { ...employee, upcomingShifts, openTasks, latestNotes };
-      return detail;
+      const employee = db.employees.find((row) => row.id === employeeId);
+      if (!employee) missing("Agenten");
+      return detail(db, employee);
     }),
-    createEmployee: (body: EmployeeWrite) => exclusive(() => {
+    createEmployee: (body) => exclusive(() => {
       const db = read();
       const name = body.name?.trim() ?? "";
       if (!name) invalid("Skriv ett namn", { name: "Obligatoriskt" });
+      const areas = body.workAreaIds ?? [];
+      requireAreas(db, areas);
       const stamp = nowIso();
-      const employee: Employee = {
+      const employee: StoredEmployee = {
         id: id(),
         name,
-        roleTitle: body.roleTitle?.trim() ? body.roleTitle.trim() : null,
-        phone: body.phone?.trim() ? body.phone.trim() : null,
+        roleTitle: body.roleTitle?.trim() || null,
+        phone: body.phone?.trim() || null,
         email: cleanEmail(body.email) ?? null,
         active: true,
         startedOn: body.startedOn ? assertDateOnly(body.startedOn, "startedOn") : null,
+        skills: body.skills?.trim() ?? "",
+        goals: body.goals?.trim() ?? "",
+        workAreaIds: areas,
+        lastOneOnOneOn: null,
+        oneOnOneIntervalDays: 14,
         createdAt: stamp,
         updatedAt: stamp,
       };
       db.employees.push(employee);
       write(db);
-      return employee;
+      return presentEmployee(employee);
     }),
-    patchEmployee: (employeeId: string, body: EmployeeWrite) => exclusive(() => {
+    patchEmployee: (employeeId, body) => exclusive(() => {
       const db = read();
-      const existing = db.employees.find((e) => e.id === employeeId);
-      if (!existing) missing("Den anställda");
+      const employee = db.employees.find((row) => row.id === employeeId);
+      if (!employee) missing("Agenten");
       if (body.name !== undefined) {
         const name = body.name.trim();
         if (!name) invalid("Skriv ett namn", { name: "Obligatoriskt" });
-        existing.name = name;
+        employee.name = name;
       }
-      if (body.roleTitle !== undefined) existing.roleTitle = body.roleTitle?.trim() ? body.roleTitle.trim() : null;
-      if (body.phone !== undefined) existing.phone = body.phone?.trim() ? body.phone.trim() : null;
-      if (body.email !== undefined) existing.email = cleanEmail(body.email) ?? null;
-      if (body.startedOn !== undefined) existing.startedOn = body.startedOn ? assertDateOnly(body.startedOn, "startedOn") : null;
-      existing.updatedAt = nowIso();
+      if (body.roleTitle !== undefined) employee.roleTitle = body.roleTitle?.trim() || null;
+      if (body.phone !== undefined) employee.phone = body.phone?.trim() || null;
+      if (body.email !== undefined) employee.email = cleanEmail(body.email) ?? null;
+      if (body.startedOn !== undefined) employee.startedOn = body.startedOn ? assertDateOnly(body.startedOn, "startedOn") : null;
+      if (body.skills !== undefined) employee.skills = body.skills.trim();
+      if (body.goals !== undefined) employee.goals = body.goals.trim();
+      if (body.workAreaIds !== undefined) {
+        requireAreas(db, body.workAreaIds);
+        employee.workAreaIds = body.workAreaIds;
+      }
+      employee.updatedAt = nowIso();
       write(db);
-      return existing;
+      return presentEmployee(employee);
     }),
-    archiveEmployee: (employeeId: string) => exclusive(() => setActive(read, write, employeeId, false)),
-    restoreEmployee: (employeeId: string) => exclusive(() => setActive(read, write, employeeId, true)),
+    archiveEmployee: (employeeId) => exclusive(() => {
+      const db = read();
+      const employee = db.employees.find((row) => row.id === employeeId);
+      if (!employee) missing("Agenten");
+      employee.active = false;
+      employee.updatedAt = nowIso();
+      write(db);
+      return presentEmployee(employee);
+    }),
+    restoreEmployee: (employeeId) => exclusive(() => {
+      const db = read();
+      const employee = db.employees.find((row) => row.id === employeeId);
+      if (!employee) missing("Agenten");
+      employee.active = true;
+      employee.updatedAt = nowIso();
+      write(db);
+      return presentEmployee(employee);
+    }),
 
-    shifts: (query: { from?: string; to?: string; employeeId?: string }) => exclusive(() => {
-      const from = lowerBound(query.from);
-      const to = upperBoundExclusive(query.to);
-      return read().shifts.filter((s) => {
-        if (query.employeeId && s.employeeId !== query.employeeId) return false;
-        if (from !== undefined && !(new Date(s.endsAt).getTime() > from)) return false;
-        if (to !== undefined && !(new Date(s.startsAt).getTime() < to)) return false;
+    workAreas: () => exclusive(() => read().workAreas.slice().sort((a, b) => Number(a.archived) - Number(b.archived) || a.sort - b.sort || cmp(a.name, b.name))),
+    createWorkArea: (body) => exclusive(() => {
+      const db = read();
+      const name = body.name?.trim() ?? "";
+      if (!name) invalid("Skriv ett namn", { name: "Obligatoriskt" });
+      const area: WorkArea = {
+        id: id(),
+        name,
+        minStaff: staffCount(body.minStaff, 1),
+        archived: false,
+        sort: db.workAreas.reduce((max, row) => Math.max(max, row.sort), -1) + 1,
+        createdAt: nowIso(),
+      };
+      db.workAreas.push(area);
+      write(db);
+      return area;
+    }),
+    patchWorkArea: (areaId, body) => exclusive(() => {
+      const db = read();
+      const area = db.workAreas.find((row) => row.id === areaId);
+      if (!area) missing("Arbetsområdet");
+      if (body.name !== undefined) {
+        const name = body.name.trim();
+        if (!name) invalid("Skriv ett namn", { name: "Obligatoriskt" });
+        area.name = name;
+      }
+      if (body.minStaff !== undefined) area.minStaff = staffCount(body.minStaff, area.minStaff);
+      if (body.archived !== undefined) area.archived = body.archived;
+      write(db);
+      return area;
+    }),
+
+    shifts: (query) => exclusive(() => {
+      const from = lowerBound(query?.from);
+      const to = upperBoundExclusive(query?.to);
+      return read().shifts.filter((shift) => {
+        if (query?.employeeId && shift.employeeId !== query.employeeId) return false;
+        const start = new Date(shift.startsAt).getTime();
+        const end = new Date(shift.endsAt).getTime();
+        if (from !== undefined && end <= from) return false;
+        if (to !== undefined && start >= to) return false;
         return true;
       }).sort((a, b) => cmp(a.startsAt, b.startsAt) || cmp(a.id, b.id));
     }),
-    createShift: (body: ShiftWrite) => exclusive(() => {
+    createShift: (body) => exclusive(() => {
       const db = read();
-      if (!body.employeeId || !body.startsAt || !body.endsAt) invalid("Skiftet saknar tid eller anställd", { startsAt: "Obligatoriskt" });
+      if (!body.employeeId) invalid("Välj en agent", { employeeId: "Obligatoriskt" });
+      if (!body.startsAt || !body.endsAt) invalid("Ange start och slut", { startsAt: "Obligatoriskt" });
+      requireEmployee(db, body.employeeId);
+      requireArea(db, body.workAreaId);
       const startsAt = instantIso(body.startsAt, "startsAt");
       const endsAt = instantIso(body.endsAt, "endsAt");
-      if (new Date(endsAt).getTime() <= new Date(startsAt).getTime()) invalid("endsAt måste vara efter startsAt", { endsAt: "Måste vara efter startsAt" });
-      requireEmployee(db, body.employeeId);
       assertNoOverlap(db, body.employeeId, startsAt, endsAt);
       const shift: Shift = {
         id: id(),
         employeeId: body.employeeId,
         startsAt,
         endsAt,
-        location: body.location ?? null,
-        note: body.note ?? null,
+        workAreaId: body.workAreaId ?? null,
+        note: body.note?.trim() || null,
       };
       db.shifts.push(shift);
       write(db);
       return shift;
     }),
-    patchShift: (shiftId: string, body: ShiftWrite) => exclusive(() => {
+    patchShift: (shiftId, body) => exclusive(() => {
       const db = read();
-      const existing = db.shifts.find((s) => s.id === shiftId);
-      if (!existing) missing("Skiftet");
-      const employeeId = body.employeeId ?? existing.employeeId;
-      const startsAt = body.startsAt ? instantIso(body.startsAt, "startsAt") : existing.startsAt;
-      const endsAt = body.endsAt ? instantIso(body.endsAt, "endsAt") : existing.endsAt;
-      if (new Date(endsAt).getTime() <= new Date(startsAt).getTime()) invalid("endsAt måste vara efter startsAt", { endsAt: "Måste vara efter startsAt" });
-      if (body.employeeId) requireEmployee(db, body.employeeId);
-      assertNoOverlap(db, employeeId, startsAt, endsAt, shiftId);
-      existing.employeeId = employeeId;
-      existing.startsAt = startsAt;
-      existing.endsAt = endsAt;
-      if (body.location !== undefined) existing.location = body.location;
-      if (body.note !== undefined) existing.note = body.note;
+      const shift = db.shifts.find((row) => row.id === shiftId);
+      if (!shift) missing("Passet");
+      const employeeId = body.employeeId ?? shift.employeeId;
+      const startsAt = body.startsAt ? instantIso(body.startsAt, "startsAt") : shift.startsAt;
+      const endsAt = body.endsAt ? instantIso(body.endsAt, "endsAt") : shift.endsAt;
+      requireEmployee(db, employeeId);
+      if (body.workAreaId !== undefined) requireArea(db, body.workAreaId);
+      assertNoOverlap(db, employeeId, startsAt, endsAt, shift.id);
+      shift.employeeId = employeeId;
+      shift.startsAt = startsAt;
+      shift.endsAt = endsAt;
+      if (body.workAreaId !== undefined) shift.workAreaId = body.workAreaId;
+      if (body.note !== undefined) shift.note = body.note?.trim() || null;
       write(db);
-      return existing;
+      return shift;
     }),
-    deleteShift: (shiftId: string) => exclusive(() => {
+    deleteShift: (shiftId) => exclusive(() => {
       const db = read();
       const before = db.shifts.length;
-      db.shifts = db.shifts.filter((s) => s.id !== shiftId);
-      if (db.shifts.length === before) missing("Skiftet");
+      db.shifts = db.shifts.filter((shift) => shift.id !== shiftId);
+      if (db.shifts.length === before) missing("Passet");
       write(db);
     }),
 
-    templates: () => exclusive(() => read().templates.map(templateOut).sort((a, b) => cmp(a.startTime, b.startTime) || cmp(a.name, b.name) || cmp(a.id, b.id))),
-    createTemplate: (body: { name: string; startTime: string; endTime: string; location?: string | null }) => exclusive(() => {
+    templates: () => exclusive(() => read().templates.slice().sort((a, b) => cmp(a.startTime, b.startTime) || cmp(a.name, b.name))),
+    createTemplate: (body) => exclusive(() => {
       const db = read();
-      const name = body.name.trim();
+      const name = body.name?.trim() ?? "";
       if (!name) invalid("Skriv ett namn", { name: "Obligatoriskt" });
-      const row = templateOut({
-        id: id(),
-        name,
-        startTime: normTime(body.startTime, "startTime"),
-        endTime: normTime(body.endTime, "endTime"),
-        overnight: false,
-        location: body.location ?? null,
-        createdAt: nowIso(),
-      });
-      db.templates.push(row);
+      if (!body.startTime || !body.endTime) invalid("Ange start och slut", { startTime: "Obligatoriskt" });
+      const startTime = normTime(body.startTime, "startTime");
+      const endTime = normTime(body.endTime, "endTime");
+      if (startTime === endTime) invalid("Sluttid måste skilja sig från starttid", { endTime: "Sluttid måste skilja sig från starttid" });
+      const tpl = templateOut({ id: id(), name, startTime, endTime, overnight: false, location: body.location ?? null, createdAt: nowIso() });
+      db.templates.push(tpl);
       write(db);
-      return row;
+      return tpl;
     }),
-    patchTemplate: (templateId: string, body: { name?: string; startTime?: string; endTime?: string; location?: string | null }) => exclusive(() => {
+    patchTemplate: (templateId, body) => exclusive(() => {
       const db = read();
-      const existing = db.templates.find((t) => t.id === templateId);
-      if (!existing) missing("Skiftmallen");
+      const tpl = db.templates.find((row) => row.id === templateId);
+      if (!tpl) missing("Passmallen");
       if (body.name !== undefined) {
         const name = body.name.trim();
         if (!name) invalid("Skriv ett namn", { name: "Obligatoriskt" });
-        existing.name = name;
+        tpl.name = name;
       }
-      if (body.startTime !== undefined) existing.startTime = normTime(body.startTime, "startTime");
-      if (body.endTime !== undefined) existing.endTime = normTime(body.endTime, "endTime");
-      if (body.location !== undefined) existing.location = body.location;
-      const next = templateOut(existing);
-      Object.assign(existing, next);
+      if (body.startTime !== undefined) tpl.startTime = normTime(body.startTime, "startTime");
+      if (body.endTime !== undefined) tpl.endTime = normTime(body.endTime, "endTime");
+      if (tpl.startTime === tpl.endTime) invalid("Sluttid måste skilja sig från starttid", { endTime: "Sluttid måste skilja sig från starttid" });
+      if (body.location !== undefined) tpl.location = body.location;
+      const next = templateOut(tpl);
+      Object.assign(tpl, next);
       write(db);
-      return next;
+      return tpl;
     }),
-    deleteTemplate: (templateId: string) => exclusive(() => {
+    deleteTemplate: (templateId) => exclusive(() => {
       const db = read();
       const before = db.templates.length;
-      db.templates = db.templates.filter((t) => t.id !== templateId);
-      if (db.templates.length === before) missing("Skiftmallen");
+      db.templates = db.templates.filter((tpl) => tpl.id !== templateId);
+      if (db.templates.length === before) missing("Passmallen");
       write(db);
     }),
 
-    notes: (query?: { q?: string; employeeId?: string; taskId?: string }) => exclusive(() => {
-      const needle = query?.q?.toLocaleLowerCase("sv");
-      return sortNotes(read().notes.filter((n) => {
-        if (query?.employeeId && n.employeeId !== query.employeeId) return false;
-        if (query?.taskId && n.taskId !== query.taskId) return false;
-        if (!needle) return true;
-        return (n.title ?? "").toLocaleLowerCase("sv").includes(needle) || n.body.toLocaleLowerCase("sv").includes(needle);
-      }));
-    }),
-    createNote: (body: NoteWrite) => exclusive(() => {
+    absences: (query) => exclusive(() => read().absences
+      .filter((row) => !query?.employeeId || row.employeeId === query.employeeId)
+      .sort((a, b) => cmp(b.startsOn, a.startsOn) || cmp(a.id, b.id))),
+    createAbsence: (body) => exclusive(() => {
       const db = read();
-      const text = body.body ?? "";
-      if (!text.trim()) invalid("Skriv en anteckning", { body: "Obligatoriskt" });
-      if (body.employeeId && body.taskId) {
-        invalid("En anteckning kan kopplas till en anställd eller en uppgift, inte båda", {
-          employeeId: "Kan inte anges tillsammans med taskId",
-          taskId: "Kan inte anges tillsammans med employeeId",
-        }, "note_link_conflict");
-      }
+      if (!body.employeeId) invalid("Välj en agent", { employeeId: "Obligatoriskt" });
+      if (!body.kind || !ABSENCE_KINDS.has(body.kind)) invalid("Välj typ av frånvaro", { kind: "Obligatoriskt" });
+      if (!body.startsOn || !body.endsOn) invalid("Ange datum", { startsOn: "Obligatoriskt" });
       requireEmployee(db, body.employeeId);
-      requireTask(db, body.taskId);
+      const startsOn = assertDateOnly(body.startsOn, "startsOn");
+      const endsOn = assertDateOnly(body.endsOn, "endsOn");
+      if (endsOn < startsOn) invalid("Slutdatum kan inte vara före startdatum", { endsOn: "Slutdatum kan inte vara före startdatum" });
+      const row: Absence = {
+        id: id(),
+        employeeId: body.employeeId,
+        kind: body.kind,
+        startsOn,
+        endsOn,
+        note: body.note?.trim() || null,
+        createdAt: nowIso(),
+      };
+      db.absences.push(row);
+      write(db);
+      return row;
+    }),
+    patchAbsence: (absenceId, body) => exclusive(() => {
+      const db = read();
+      const row = db.absences.find((item) => item.id === absenceId);
+      if (!row) missing("Frånvaron");
+      if (body.employeeId !== undefined) {
+        requireEmployee(db, body.employeeId);
+        if (body.employeeId) row.employeeId = body.employeeId;
+      }
+      if (body.kind !== undefined) {
+        if (!ABSENCE_KINDS.has(body.kind)) invalid("Välj typ av frånvaro", { kind: "Ogiltig typ" });
+        row.kind = body.kind;
+      }
+      if (body.startsOn !== undefined) row.startsOn = assertDateOnly(body.startsOn, "startsOn");
+      if (body.endsOn !== undefined) row.endsOn = assertDateOnly(body.endsOn, "endsOn");
+      if (row.endsOn < row.startsOn) invalid("Slutdatum kan inte vara före startdatum", { endsOn: "Slutdatum kan inte vara före startdatum" });
+      if (body.note !== undefined) row.note = body.note?.trim() || null;
+      write(db);
+      return row;
+    }),
+    deleteAbsence: (absenceId) => exclusive(() => {
+      const db = read();
+      const before = db.absences.length;
+      db.absences = db.absences.filter((row) => row.id !== absenceId);
+      if (db.absences.length === before) missing("Frånvaron");
+      write(db);
+    }),
+
+    createCoaching: (body) => exclusive(() => {
+      const db = read();
+      requireEmployee(db, body.employeeId);
+      if (!COACHING_KINDS.has(body.kind)) invalid("Välj typ", { kind: "Ogiltig typ" });
+      const text = body.body.trim();
+      if (!text) invalid("Skriv en anteckning", { body: "Obligatoriskt" });
+      const stamp = nowIso();
+      const entry: CoachingEntry = {
+        id: id(),
+        employeeId: body.employeeId,
+        kind: body.kind,
+        body: text,
+        occurredAt: body.occurredAt ? instantIso(body.occurredAt, "occurredAt") : stamp,
+        createdAt: stamp,
+      };
+      db.coaching.push(entry);
+      if (body.kind === "one_on_one") bumpOneOnOne(db, body.employeeId);
+      let followUp: FollowUp | null = null;
+      if (body.remindEveryWeeks === 2 || body.remindEveryWeeks === 4) {
+        const agent = db.employees.find((row) => row.id === body.employeeId);
+        followUp = insertFollowUp(db, {
+          title: `1:1 med ${agent?.name ?? "agent"}`,
+          remindAt: reminderDue(body.remindEveryWeeks),
+          allDay: false,
+          employeeId: body.employeeId,
+          repeat: body.remindEveryWeeks === 2 ? "biweekly" : "every4weeks",
+          tag: "one_on_one",
+        }, stamp);
+      }
+      write(db);
+      return { entry, followUp };
+    }),
+    deleteCoaching: (entryId) => exclusive(() => {
+      const db = read();
+      const before = db.coaching.length;
+      db.coaching = db.coaching.filter((row) => row.id !== entryId);
+      if (db.coaching.length === before) missing("Anteckningen");
+      write(db);
+    }),
+
+    followUps: () => exclusive(() => read().followUps.slice().sort((a, b) => cmp(a.remindAt, b.remindAt) || cmp(a.id, b.id))),
+    createFollowUp: (body) => exclusive(() => {
+      const db = read();
+      const row = insertFollowUp(db, body);
+      write(db);
+      return row;
+    }),
+    patchFollowUp: (followId, body) => exclusive(() => {
+      const db = read();
+      const row = db.followUps.find((item) => item.id === followId);
+      if (!row) missing("Uppföljningen");
+      if (body.title !== undefined) {
+        const title = body.title.trim();
+        if (!title) invalid("Skriv en titel", { title: "Obligatoriskt" });
+        row.title = title;
+      }
+      if (body.employeeId !== undefined) {
+        requireEmployee(db, body.employeeId);
+        row.employeeId = body.employeeId;
+      }
+      if (body.workAreaId !== undefined) {
+        requireArea(db, body.workAreaId);
+        row.workAreaId = body.workAreaId;
+      }
+      if (body.repeat !== undefined) {
+        if (!REPEATS.has(body.repeat)) invalid("Ogiltig upprepning", { repeat: "Ogiltig upprepning" });
+        row.repeat = body.repeat;
+      }
+      if (body.tag !== undefined) {
+        if (body.tag && !FOLLOW_TAGS.has(body.tag)) invalid("Ogiltig tagg", { tag: "Ogiltig tagg" });
+        row.tag = body.tag;
+      }
+      if (body.caseId !== undefined) row.caseId = readCaseId(body.caseId);
+      if (body.remindAt !== undefined || body.allDay !== undefined) {
+        const due = resolveDue({ dueAt: body.remindAt, allDay: body.allDay }, { dueAt: row.remindAt, allDay: row.allDay });
+        if (due.dueAt) row.remindAt = due.dueAt;
+        if (due.allDay !== undefined) row.allDay = due.allDay;
+      }
+      if (body.done === true) finishFollowUp(db, row);
+      else if (body.done === false) {
+        row.done = false;
+        row.completedAt = null;
+      }
+      row.updatedAt = nowIso();
+      write(db);
+      return row;
+    }),
+    completeFollowUp: (followId) => exclusive(() => {
+      const db = read();
+      const row = db.followUps.find((item) => item.id === followId);
+      if (!row) missing("Uppföljningen");
+      if (row.done) return { completed: row, next: null };
+      const next = finishFollowUp(db, row);
+      write(db);
+      return { completed: row, next };
+    }),
+    snoozeFollowUp: (followId, kind: SnoozeKind) => exclusive(() => {
+      const db = read();
+      const row = db.followUps.find((item) => item.id === followId);
+      if (!row) missing("Uppföljningen");
+      const next = snoozeRemindAt(kind);
+      row.remindAt = next.remindAt;
+      row.allDay = false;
+      row.done = false;
+      row.completedAt = null;
+      row.updatedAt = nowIso();
+      write(db);
+      return row;
+    }),
+    deleteFollowUp: (followId) => exclusive(() => {
+      const db = read();
+      const before = db.followUps.length;
+      db.followUps = db.followUps.filter((row) => row.id !== followId);
+      if (db.followUps.length === before) missing("Uppföljningen");
+      write(db);
+    }),
+
+    notes: (query) => exclusive(() => sortNotes(read().notes.filter((note) => noteMatches(note, query)))),
+    createNote: (body) => exclusive(() => {
+      const db = read();
+      const text = body.body?.trim() ?? "";
+      if (!text) invalid("Skriv en anteckning", { body: "Obligatoriskt" });
+      requireEmployee(db, body.employeeId);
+      requireArea(db, body.workAreaId);
+      if (body.tag && !NOTE_TAGS.has(body.tag)) invalid("Ogiltig tagg", { tag: "Ogiltig tagg" });
       const stamp = nowIso();
       const note: Note = {
         id: id(),
         employeeId: body.employeeId ?? null,
-        taskId: body.taskId ?? null,
-        title: body.title ?? null,
+        workAreaId: body.workAreaId ?? null,
+        tag: body.tag ?? null,
+        title: body.title?.trim() || text.split("\n")[0]?.trim() || null,
         body: text,
-        pinned: body.pinned ?? false,
+        pinned: body.pinned === true,
         createdAt: stamp,
         updatedAt: stamp,
       };
       db.notes.push(note);
+      if (note.tag === "one_on_one") bumpOneOnOne(db, note.employeeId);
       write(db);
       return note;
     }),
-    patchNote: (noteId: string, body: NoteWrite) => exclusive(() => {
+    patchNote: (noteId, body) => exclusive(() => {
       const db = read();
-      const existing = db.notes.find((n) => n.id === noteId);
-      if (!existing) missing("Anteckningen");
-      const employeeId = body.employeeId !== undefined ? body.employeeId : existing.employeeId;
-      const taskId = body.taskId !== undefined ? body.taskId : existing.taskId;
-      if (employeeId && taskId) {
-        invalid("En anteckning kan kopplas till en anställd eller en uppgift, inte båda", {
-          employeeId: "Kan inte anges tillsammans med taskId",
-          taskId: "Kan inte anges tillsammans med employeeId",
-        }, "note_link_conflict");
-      }
-      if (body.employeeId) requireEmployee(db, body.employeeId);
-      if (body.taskId) requireTask(db, body.taskId);
+      const note = db.notes.find((row) => row.id === noteId);
+      if (!note) missing("Anteckningen");
+      const previousTag = note.tag;
+      const previousEmployee = note.employeeId;
       if (body.body !== undefined) {
-        if (!body.body.trim()) invalid("Skriv en anteckning", { body: "Obligatoriskt" });
-        existing.body = body.body;
+        const text = body.body.trim();
+        if (!text) invalid("Skriv en anteckning", { body: "Obligatoriskt" });
+        note.body = text;
       }
-      if (body.title !== undefined) existing.title = body.title;
-      if (body.pinned !== undefined) existing.pinned = body.pinned;
-      existing.employeeId = employeeId;
-      existing.taskId = taskId;
-      existing.updatedAt = nowIso();
+      if (body.title !== undefined) note.title = body.title?.trim() || null;
+      if (body.employeeId !== undefined) {
+        requireEmployee(db, body.employeeId);
+        note.employeeId = body.employeeId;
+      }
+      if (body.workAreaId !== undefined) {
+        requireArea(db, body.workAreaId);
+        note.workAreaId = body.workAreaId;
+      }
+      if (body.tag !== undefined) {
+        if (body.tag && !NOTE_TAGS.has(body.tag)) invalid("Ogiltig tagg", { tag: "Ogiltig tagg" });
+        note.tag = body.tag;
+      }
+      if (body.pinned !== undefined) note.pinned = body.pinned;
+      if (note.tag === "one_on_one" && note.employeeId && (previousTag !== "one_on_one" || previousEmployee !== note.employeeId)) {
+        bumpOneOnOne(db, note.employeeId);
+      }
+      note.updatedAt = nowIso();
       write(db);
-      return existing;
+      return note;
     }),
-    deleteNote: (noteId: string) => exclusive(() => {
+    deleteNote: (noteId) => exclusive(() => {
       const db = read();
       const before = db.notes.length;
-      db.notes = db.notes.filter((n) => n.id !== noteId);
+      db.notes = db.notes.filter((note) => note.id !== noteId);
       if (db.notes.length === before) missing("Anteckningen");
       write(db);
     }),
 
-    categories: () => exclusive(() => read().categories.slice().sort((a, b) => cmp(a.kind, b.kind) || cmp(a.name.toLowerCase(), b.name.toLowerCase()) || cmp(a.id, b.id))),
-    createCategory: (body: { name: string; kind: TxKind }) => exclusive(() => {
+    checklist: (date) => exclusive(() => checklistDay(read().checklist, assertDateOnly(date, "date"))),
+    setChecklistItem: (date, itemId, done) => exclusive(() => {
       const db = read();
-      const name = body.name.trim();
-      if (!name) invalid("Skriv ett namn", { name: "Obligatoriskt" });
-      if (body.kind !== "income" && body.kind !== "expense") invalid("Ogiltig kategori", { kind: "income eller expense" });
-      if (db.categories.some((c) => c.kind === body.kind && c.name.toLowerCase() === name.toLowerCase())) {
-        conflict("Det finns redan en kategori med det namnet och den typen", "category_exists");
-      }
-      const category: Category = { id: id(), name, kind: body.kind, color: null, icon: null, archived: false };
-      db.categories.push(category);
+      const day = assertDateOnly(date, "date");
+      if (!isChecklistItem(itemId)) invalid("Okänd punkt", { itemId: "Okänd punkt" });
+      db.checklist = withTick(db.checklist, day, itemId, done);
       write(db);
-      return category;
+      return checklistDay(db.checklist, day);
     }),
-    patchCategory: (categoryId: string, body: { name?: string; kind?: TxKind; archived?: boolean }) => exclusive(() => {
+    setChecklistEnabled: (templateId: ChecklistTemplateId, enabled) => exclusive(() => {
       const db = read();
-      const existing = db.categories.find((c) => c.id === categoryId);
-      if (!existing) missing("Kategorin");
-      if (body.kind !== undefined && body.kind !== existing.kind && db.transactions.some((tx) => tx.categoryId === categoryId)) {
-        conflict("Det går inte att ändra typ på en kategori som har transaktioner", "category_in_use");
-      }
-      const name = body.name !== undefined ? body.name.trim() : existing.name;
-      const kind = body.kind ?? existing.kind;
-      if (!name) invalid("Skriv ett namn", { name: "Obligatoriskt" });
-      if (db.categories.some((c) => c.id !== categoryId && c.kind === kind && c.name.toLowerCase() === name.toLowerCase())) {
-        conflict("Det finns redan en kategori med det namnet och den typen", "category_exists");
-      }
-      existing.name = name;
-      existing.kind = kind;
-      if (body.archived !== undefined) existing.archived = body.archived;
+      if (templateId !== "morning" && templateId !== "handover") invalid("Okänd rutin", { templateId: "Okänd rutin" });
+      db.checklist = withEnabled(db.checklist, templateId, enabled);
       write(db);
-      return existing;
-    }),
-
-    transactions: (query?: { from?: string; to?: string; categoryId?: string; kind?: TxKind }) => exclusive(() => {
-      return read().transactions.filter((tx) => {
-        if (query?.from && tx.occurredOn < query.from) return false;
-        if (query?.to && tx.occurredOn > query.to) return false;
-        if (query?.categoryId && tx.categoryId !== query.categoryId) return false;
-        if (query?.kind && tx.kind !== query.kind) return false;
-        return true;
-      }).sort((a, b) => cmp(b.occurredOn, a.occurredOn) || cmp(b.createdAt, a.createdAt) || cmp(b.id, a.id));
-    }),
-    createTransaction: (body: TransactionWrite) => exclusive(() => {
-      const db = read();
-      if (body.kind !== "income" && body.kind !== "expense") invalid("Ogiltig transaktion", { kind: "income eller expense" });
-      if (body.amountMinor == null || !Number.isSafeInteger(body.amountMinor) || body.amountMinor <= 0) {
-        invalid("Beloppet måste vara ett positivt heltal i öre", { amountMinor: "Måste vara större än 0" });
-      }
-      if (!body.occurredOn) invalid("Välj ett datum", { occurredOn: "Obligatoriskt" });
-      const occurredOn = assertDateOnly(body.occurredOn, "occurredOn");
-      if (body.categoryId) assertKind(categoryById(db, body.categoryId), body.kind);
-      const tx: Transaction = {
-        id: id(),
-        categoryId: body.categoryId ?? null,
-        kind: body.kind,
-        amountMinor: body.amountMinor,
-        occurredOn,
-        description: body.description ?? null,
-        source: "manual",
-        externalRef: null,
-        createdAt: nowIso(),
-      };
-      db.transactions.push(tx);
-      write(db);
-      return tx;
-    }),
-    patchTransaction: (txId: string, body: TransactionWrite) => exclusive(() => {
-      const db = read();
-      const existing = db.transactions.find((tx) => tx.id === txId);
-      if (!existing) missing("Transaktionen");
-      const kind = body.kind ?? existing.kind;
-      const categoryId = body.categoryId !== undefined ? body.categoryId : existing.categoryId;
-      if (categoryId) assertKind(categoryById(db, categoryId), kind);
-      existing.kind = kind;
-      existing.categoryId = categoryId;
-      if (body.amountMinor !== undefined) {
-        if (!Number.isSafeInteger(body.amountMinor) || body.amountMinor <= 0) {
-          invalid("Beloppet måste vara ett positivt heltal i öre", { amountMinor: "Måste vara större än 0" });
-        }
-        existing.amountMinor = body.amountMinor;
-      }
-      if (body.occurredOn !== undefined) existing.occurredOn = assertDateOnly(body.occurredOn, "occurredOn");
-      if (body.description !== undefined) existing.description = body.description;
-      write(db);
-      return existing;
-    }),
-    deleteTransaction: (txId: string) => exclusive(() => {
-      const db = read();
-      const before = db.transactions.length;
-      db.transactions = db.transactions.filter((tx) => tx.id !== txId);
-      if (db.transactions.length === before) missing("Transaktionen");
-      write(db);
-    }),
-
-    summary: (month?: string) => exclusive(() => monthSummary(read(), month ? assertMonth(month) : stockholmMonth())),
-    putBudget: (body: { month: string; categoryId: string; limitMinor: number }) => exclusive(() => {
-      const db = read();
-      const month = assertMonth(body.month);
-      const cat = categoryById(db, body.categoryId);
-      if (cat.kind !== "expense") invalid("Budgetar kan bara sättas för utgiftskategorier", { categoryId: "Inte en utgiftskategori" }, "category_kind_mismatch");
-      if (!Number.isSafeInteger(body.limitMinor) || body.limitMinor < 0) invalid("Ogiltig budget", { limitMinor: "Måste vara 0 eller större" });
-      const existing = db.budgets.find((b) => b.categoryId === body.categoryId && b.month === month);
-      if (existing) {
-        existing.limitMinor = body.limitMinor;
-        write(db);
-        return existing;
-      }
-      const budget: Budget = { id: id(), categoryId: body.categoryId, month, limitMinor: body.limitMinor };
-      db.budgets.push(budget);
-      write(db);
-      return budget;
+      return checklistDay(db.checklist, stockholmToday());
     }),
   };
 
   return {
     api,
     exportBackup: () => exclusive(() => JSON.stringify(read(), null, 2)),
-    importBackup: (text: string) => exclusive(() => {
+    importBackup: (text) => exclusive(() => {
       let parsed: unknown;
       try {
-        parsed = JSON.parse(text) as unknown;
+        parsed = JSON.parse(text);
       } catch {
         throw new ApiError("Filen är inte en giltig säkerhetskopia.", 422, "invalid_backup");
       }
-      let db: Db;
-      try {
-        db = parseBackup(parsed);
-      } catch {
-        throw new ApiError("Filen är inte en giltig säkerhetskopia.", 422, "invalid_backup");
-      }
+      const db = parseBackup(parsed);
       write(db);
     }),
   };
-}
-
-function setActive(read: () => Db, write: (db: Db) => void, employeeId: string, active: boolean): Employee {
-  const db = read();
-  const existing = db.employees.find((e) => e.id === employeeId);
-  if (!existing) missing("Den anställda");
-  existing.active = active;
-  existing.updatedAt = nowIso();
-  write(db);
-  return existing;
 }

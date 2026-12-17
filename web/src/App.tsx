@@ -1,16 +1,18 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
-import { api, ApiError, errorText, isLocalMode, setUnauthorizedHandler } from "./api/client";
+import { api, ApiError, errorText, exportLocalBackup, importLocalBackup, isLocalMode, setUnauthorizedHandler } from "./api/client";
 import type { User } from "./api/types";
-import { AppProvider, useApp, type SheetState } from "./app/context";
+import { AppProvider, useApp, type QuickTab, type SheetState } from "./app/context";
 import { href, isTabRoute, parentOf, parseRoute, tabOf, type Route } from "./app/router";
 import { Icon } from "./components/Icons";
 import { OfflineBanner, Segmented, Sheet } from "./components/Ui";
-import { AccountForm, BudgetForm, EmployeeForm, ExpenseForm, NoteQuickForm, ShiftForm, TaskForm, TemplateForm } from "./screens/forms";
-import { MoneyScreen, BudgetsScreen, CategoriesScreen, TransactionsScreen } from "./screens/MoneyScreens";
+import { FollowUpsScreen } from "./screens/FollowUpsScreen";
+import {
+  AbsenceForm, AccountForm, CoachingForm, EmployeeForm, FollowUpForm, NoteQuickForm, ShiftForm, TaskForm, TemplateForm, WorkAreaForm,
+} from "./screens/forms";
 import { NoteEditor, NotesScreen } from "./screens/NotesScreens";
 import { EmployeeScreen, PresetsScreen, TeamScreen } from "./screens/TeamScreens";
 import { TodayScreen } from "./screens/TodayScreen";
-import { mondayOf, stockholmMonth, stockholmToday } from "./lib/time";
+import { mondayOf, stockholmToday } from "./lib/time";
 import { t, type StringKey } from "./strings";
 
 export function App() {
@@ -147,34 +149,35 @@ function Shell({ user, onLogout }: { user: User; onLogout: () => void }) {
 
   useEffect(() => {
     const titles: Record<Route["name"], StringKey> = {
-      today: "tab.today", team: "tab.team", week: "team.segment.week", employee: "tab.team",
-      presets: "presets.title", notes: "tab.notes", note: "notes.new", money: "tab.money",
-      budgets: "money.budgets", categories: "categories.title", transactions: "transactions.title",
+      today: "tab.today",
+      team: "tab.team",
+      employee: "tab.team",
+      presets: "presets.title",
+      followups: "tab.followups",
+      notes: "tab.notes",
+      note: "notes.new",
     };
     document.title = `${t(titles[route.name])} · Leo`;
   }, [route]);
 
   const value = { user, route, navigate, back, epoch, bump, toast, openSheet, closeSheet };
   const tabs = isTabRoute(route);
-  const showFab = route.name === "today" || route.name === "week" || route.name === "notes" || route.name === "money" || route.name === "transactions";
 
-  function onTab(name: "today" | "team" | "notes" | "money") {
-    const onThis = tabOf(route) === name && isTabRoute(route);
-    if (onThis) {
+  function onTab(name: "today" | "team" | "followups" | "notes") {
+    if (tabOf(route) === name && isTabRoute(route)) {
       scrollRef.current?.scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
       return;
     }
     if (name === "today") navigate({ name: "today", date: stockholmToday() });
-    else if (name === "team") navigate({ name: "team" });
-    else if (name === "notes") navigate({ name: "notes" });
-    else navigate({ name: "money", month: stockholmMonth() });
+    else if (name === "team") navigate({ name: "team", view: "agents", monday: route.name === "team" ? route.monday : mondayOf(stockholmToday()) });
+    else if (name === "followups") navigate({ name: "followups" });
+    else navigate({ name: "notes" });
   }
 
   function onFab() {
-    if (route.name === "today") openSheet({ kind: "quick", tab: "task", date: route.date });
-    else if (route.name === "week") openSheet({ kind: "shift", date: route.monday === mondayOf(stockholmToday()) ? stockholmToday() : route.monday });
-    else if (route.name === "notes") openSheet({ kind: "quick", tab: "note", ...(route.employeeId ? {} : {}), ...(route.taskId ? {} : {}) });
-    else openSheet({ kind: "expense" });
+    const tab: QuickTab = route.name === "followups" ? "followup" : route.name === "notes" ? "note" : "task";
+    const date = route.name === "today" ? route.date : undefined;
+    openSheet({ kind: "quick", tab, ...(date ? { date } : {}) });
   }
 
   return (
@@ -184,8 +187,8 @@ function Shell({ user, onLogout }: { user: User; onLogout: () => void }) {
           <OfflineBanner online={isLocalMode || online} />
           <Screen />
         </div>
-        {showFab ? (
-          <button type="button" className="fab" aria-label={route.name === "money" || route.name === "transactions" ? t("money.addExpense") : route.name === "week" ? t("week.addShift") : t("quickAdd.open")} onClick={onFab}>
+        {tabs ? (
+          <button type="button" className="fab" aria-label={t("quickAdd.open")} onClick={onFab}>
             <Icon name="plus" size={28} />
           </button>
         ) : null}
@@ -205,8 +208,8 @@ function Shell({ user, onLogout }: { user: User; onLogout: () => void }) {
           <nav className="tabbar" aria-label={t("nav.main")}>
             <TabButton id="today" label={t("tab.today")} icon="today" current={tabOf(route) === "today"} onClick={() => onTab("today")} />
             <TabButton id="team" label={t("tab.team")} icon="team" current={tabOf(route) === "team"} onClick={() => onTab("team")} />
+            <TabButton id="followups" label={t("tab.followups")} icon="followups" current={tabOf(route) === "followups"} onClick={() => onTab("followups")} />
             <TabButton id="notes" label={t("tab.notes")} icon="notes" current={tabOf(route) === "notes"} onClick={() => onTab("notes")} />
-            <TabButton id="money" label={t("tab.money")} icon="money" current={tabOf(route) === "money"} onClick={() => onTab("money")} />
           </nav>
         ) : null}
         {sheet ? <SheetHost sheet={sheet} onClose={closeSheet} onLogout={onLogout} /> : null}
@@ -215,9 +218,15 @@ function Shell({ user, onLogout }: { user: User; onLogout: () => void }) {
   );
 }
 
-function TabButton({ id, label, icon, current, onClick }: { id: string; label: string; icon: "today" | "team" | "notes" | "money"; current: boolean; onClick: () => void }) {
+function TabButton({ id, label, icon, current, onClick }: {
+  id: string;
+  label: string;
+  icon: "today" | "team" | "followups" | "notes";
+  current: boolean;
+  onClick: () => void;
+}) {
   return (
-    <button type="button" aria-current={current ? "page" : undefined} data-testid={`tab-${id}`} onClick={onClick}>
+    <button type="button" aria-current={current ? "page" : undefined} onClick={onClick}>
       <Icon name={icon} />
       {label}
     </button>
@@ -228,39 +237,30 @@ function Screen() {
   const { route } = useApp();
   switch (route.name) {
     case "today": return <TodayScreen />;
-    case "team":
-    case "week": return <TeamScreen />;
+    case "team": return <TeamScreen />;
     case "employee": return <EmployeeScreen />;
     case "presets": return <PresetsScreen />;
+    case "followups": return <FollowUpsScreen />;
     case "notes": return <NotesScreen />;
     case "note": return <NoteEditor />;
-    case "money": return <MoneyScreen />;
-    case "budgets": return <BudgetsScreen />;
-    case "categories": return <CategoriesScreen />;
-    case "transactions": return <TransactionsScreen />;
   }
 }
 
 function SheetHost({ sheet, onClose, onLogout }: { sheet: SheetState; onClose: () => void; onLogout: () => void }) {
-  if (sheet.kind === "expense") {
-    const title = sheet.transaction
-      ? t("common.edit")
-      : t("tx.title");
-    return (
-      <Sheet title={title} onClose={onClose} mode="page">
-        <ExpenseForm transaction={sheet.transaction} onDone={onClose} />
-      </Sheet>
-    );
-  }
   if (sheet.kind === "quick") {
     return (
       <Sheet title={t("quickAdd.title")} onClose={onClose}>
-        <QuickAdd initial={sheet.tab} date={sheet.date} assigneeId={sheet.assigneeId} onClose={onClose} />
+        <QuickAdd initial={sheet.tab} employeeId={sheet.employeeId} onClose={onClose} />
       </Sheet>
     );
   }
-  if (sheet.kind === "task") {
-    return <Sheet title={t("common.edit")} onClose={onClose}><TaskForm task={sheet.task} onDone={onClose} /></Sheet>;
+  if (sheet.kind === "task") return <Sheet title={t("common.edit")} onClose={onClose}><TaskForm task={sheet.task} onDone={onClose} /></Sheet>;
+  if (sheet.kind === "followup") {
+    return (
+      <Sheet title={sheet.followUp ? t("follow.edit") : t("follow.add")} onClose={onClose}>
+        <FollowUpForm followUp={sheet.followUp} employeeId={sheet.employeeId} onDone={onClose} />
+      </Sheet>
+    );
   }
   if (sheet.kind === "shift") {
     return (
@@ -271,20 +271,27 @@ function SheetHost({ sheet, onClose, onLogout }: { sheet: SheetState; onClose: (
   }
   if (sheet.kind === "employee") {
     return (
-      <Sheet title={sheet.employee ? t("employee.edit") : t("team.addEmployee")} onClose={onClose}>
+      <Sheet title={sheet.employee ? t("agent.edit") : t("team.addAgent")} onClose={onClose}>
         <EmployeeForm employee={sheet.employee} onDone={onClose} />
       </Sheet>
     );
   }
-  if (sheet.kind === "account") {
-    return <Sheet title={t("account.title")} onClose={onClose}><AccountForm onLoggedOut={onLogout} /></Sheet>;
-  }
-  if (sheet.kind === "budget") {
+  if (sheet.kind === "area") {
     return (
-      <Sheet title={t("budgets.limit.title", { category: sheet.categoryName })} onClose={onClose}>
-        <BudgetForm categoryId={sheet.categoryId} categoryName={sheet.categoryName} month={sheet.month} limitMinor={sheet.limitMinor} onDone={onClose} />
+      <Sheet title={sheet.area ? t("area.edit") : t("area.add")} onClose={onClose}>
+        <WorkAreaForm area={sheet.area} onDone={onClose} />
       </Sheet>
     );
+  }
+  if (sheet.kind === "absence") {
+    return (
+      <Sheet title={sheet.absence ? t("absence.edit") : t("absence.add")} onClose={onClose}>
+        <AbsenceForm absence={sheet.absence} employeeId={sheet.employeeId} onDone={onClose} />
+      </Sheet>
+    );
+  }
+  if (sheet.kind === "coaching") {
+    return <Sheet title={t("coach.add")} onClose={onClose}><CoachingForm employeeId={sheet.employeeId} onDone={onClose} /></Sheet>;
   }
   if (sheet.kind === "template") {
     return (
@@ -293,11 +300,13 @@ function SheetHost({ sheet, onClose, onLogout }: { sheet: SheetState; onClose: (
       </Sheet>
     );
   }
+  if (sheet.kind === "account") return <Sheet title={t("account.title")} onClose={onClose}><AccountForm onLoggedOut={onLogout} /></Sheet>;
+  if (sheet.kind === "backup") return <Sheet title={t("backup.title")} onClose={onClose}><BackupPanel onClose={onClose} /></Sheet>;
   if (sheet.kind === "confirm") {
     return (
       <Sheet title={sheet.title} onClose={onClose}>
         <p style={{ margin: 0 }}>{sheet.body}</p>
-        <button type="button" className="btn primary" onClick={() => { void Promise.resolve(sheet.onConfirm()).then(onClose).catch(() => {}); }}>{sheet.confirm}</button>
+        <button type="button" className="btn primary" onClick={() => { void Promise.resolve(sheet.onConfirm()).then(onClose); }}>{sheet.confirm}</button>
         <button type="button" className="btn secondary" onClick={onClose}>{t("common.cancel")}</button>
       </Sheet>
     );
@@ -315,7 +324,7 @@ function SheetHost({ sheet, onClose, onLogout }: { sheet: SheetState; onClose: (
   );
 }
 
-function QuickAdd({ initial, date, assigneeId, onClose }: { initial: "task" | "shift" | "expense" | "note"; date?: string; assigneeId?: string; onClose: () => void }) {
+function QuickAdd({ initial, employeeId, onClose }: { initial: QuickTab; employeeId?: string; onClose: () => void }) {
   const [tab, setTab] = useState(initial);
   return (
     <>
@@ -325,15 +334,88 @@ function QuickAdd({ initial, date, assigneeId, onClose }: { initial: "task" | "s
         onChange={setTab}
         options={[
           { value: "task", label: t("quickAdd.tab.task") },
-          { value: "shift", label: t("quickAdd.tab.shift") },
-          { value: "expense", label: t("quickAdd.tab.expense") },
+          { value: "followup", label: t("quickAdd.tab.followup") },
           { value: "note", label: t("quickAdd.tab.note") },
         ]}
       />
-      {tab === "task" ? <TaskForm assigneeId={assigneeId} onDone={onClose} /> : null}
-      {tab === "shift" ? <ShiftForm embedded date={date} onDone={onClose} /> : null}
-      {tab === "expense" ? <ExpenseForm onDone={onClose} /> : null}
-      {tab === "note" ? <NoteQuickForm onDone={onClose} /> : null}
+      {tab === "task" ? <TaskForm assigneeId={employeeId} onDone={onClose} /> : null}
+      {tab === "followup" ? <FollowUpForm employeeId={employeeId} onDone={onClose} /> : null}
+      {tab === "note" ? <NoteQuickForm employeeId={employeeId} onDone={onClose} /> : null}
     </>
+  );
+}
+
+function BackupPanel({ onClose }: { onClose: () => void }) {
+  const { bump, toast } = useApp();
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [pending, setPending] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  async function onExport() {
+    try {
+      const json = await exportLocalBackup();
+      const blob = new Blob([json], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `leo-${stockholmToday()}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(errorText(err, t("backup.exportFailed")));
+    }
+  }
+
+  async function onFile(file: File) {
+    setError(null);
+    setPending(await file.text());
+  }
+
+  async function confirmImport() {
+    if (pending == null) return;
+    try {
+      await importLocalBackup(pending);
+      bump();
+      toast(t("backup.imported"));
+      onClose();
+    } catch (err) {
+      setError(errorText(err, t("backup.invalid")));
+    }
+  }
+
+  if (!isLocalMode) {
+    return <p className="muted">{t("backup.localNote")}</p>;
+  }
+
+  if (pending != null) {
+    return (
+      <div className="stack">
+        <p className="backup-confirm">{t("backup.confirm")}</p>
+        {error ? <p className="field-error" role="alert">{error}</p> : null}
+        <button type="button" className="btn primary" onClick={() => void confirmImport()}>{t("backup.replace")}</button>
+        <button type="button" className="btn secondary" onClick={() => { setPending(null); setError(null); }}>{t("common.cancel")}</button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="stack">
+      <p className="muted" style={{ margin: 0 }}>{t("backup.localNote")}</p>
+      <button type="button" className="btn primary" onClick={() => void onExport()}>{t("backup.export")}</button>
+      <button type="button" className="btn secondary" onClick={() => fileRef.current?.click()}>{t("backup.import")}</button>
+      <input
+        ref={fileRef}
+        className="sr-only"
+        type="file"
+        accept="application/json,.json"
+        aria-label={t("backup.import")}
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (file) void onFile(file);
+        }}
+      />
+      {error ? <p className="field-error" role="alert">{error}</p> : null}
+    </div>
   );
 }
