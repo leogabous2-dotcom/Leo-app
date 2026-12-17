@@ -77,7 +77,7 @@ Use the provider's connection string as `DATABASE_URL`, usually with `?sslmode=r
 
 ## Phone only (GitHub Pages, no server)
 
-`.github/workflows/deploy-pages.yml` builds `web/` with `VITE_STORAGE_MODE=local` and `VITE_BASE_PATH=/Leo-app/` and deploys `web/dist` with GitHub Pages. The site is https://leogabous2-dotcom.github.io/Leo-app/. Data never leaves the phone (`localStorage`). Ekonomi shows “Sparat lokalt på den här enheten.” and a Säkerhetskopia card (Exportera data / Importera data). Import confirms with “Ersätt all data på den här enheten?” before replacing the phone’s data. Set Settings → Pages → Source to GitHub Actions once. A copy of `index.html` is written to `dist/404.html` so a refresh on `/Leo-app/team` still opens the app. Leave `VITE_STORAGE_MODE` unset to keep the `/api/v1` client for the Docker/Render deploy.
+`.github/workflows/deploy-pages.yml` builds `web/` with `VITE_STORAGE_MODE=local` and `VITE_BASE_PATH=/Leo-app/` and deploys `web/dist` with GitHub Pages. The same build is committed under `docs/` (with `docs/.nojekyll`). The site is https://leogabous2-dotcom.github.io/Leo-app/. Data never leaves the phone (`localStorage`). The gear on Idag opens Säkerhetskopia: “Sparat lokalt på den här enheten.”, Exportera data and Importera data. Import confirms with “Ersätt all data på den här enheten?” before replacing the phone’s data. A copy of `index.html` is written to `404.html` so a refresh on `/Leo-app/team` still opens the app. Leave `VITE_STORAGE_MODE` unset to keep the `/api/v1` client for the Docker/Render deploy.
 
 ## Backups (pg_dump cron)
 

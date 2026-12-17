@@ -1,7 +1,7 @@
 {
-  "name": "Leo – team och budget",
+  "name": "Leo – kundservice",
   "short_name": "Leo",
-  "description": "Team, pass och privat budget",
+  "description": "Kundservice för teamledare",
   "lang": "sv",
   "dir": "ltr",
   "start_url": "/",

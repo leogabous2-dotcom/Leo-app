@@ -1,0 +1,156 @@
+import { useState } from "react";
+import { api, errorText } from "../api/client";
+import type { Employee, FollowUp, FollowUpTag, WorkArea } from "../api/types";
+import { useApp } from "../app/context";
+import { useLoad } from "../app/useLoad";
+import { Icon } from "../components/Icons";
+import { EmptyState, LoadGate, Segmented } from "../components/Ui";
+import { caseChip, isFollowUpOverdue } from "../lib/service";
+import { formatDay, formatHm, localDate, stockholmToday } from "../lib/time";
+import { t } from "../strings";
+import { followTagLabel } from "./forms";
+
+const TAGS: FollowUpTag[] = ["escalation", "callback", "one_on_one", "handover"];
+
+export function followWhen(item: FollowUp, today: string, now = new Date()): string {
+  const date = localDate(new Date(item.remindAt));
+  const overdue = isFollowUpOverdue(item, today, now);
+  if (item.allDay) {
+    if (overdue) return t("task.overdue", { date: formatDay(date) });
+    if (date === today) return t("task.dueToday");
+    return formatDay(date);
+  }
+  const clock = t("task.dueTime", { time: formatHm(item.remindAt) });
+  if (overdue) return date === today ? `Försenad · ${clock}` : `${t("task.overdue", { date: formatDay(date) })} · ${formatHm(item.remindAt)}`;
+  if (date === today) return clock;
+  return `${formatDay(date)} · ${clock}`;
+}
+
+export function FollowUpCard({ item, employees, areas }: { item: FollowUp; employees: Employee[]; areas: WorkArea[] }) {
+  const { bump, toast, openSheet } = useApp();
+  const today = stockholmToday();
+  const agent = employees.find((row) => row.id === item.employeeId);
+  const area = areas.find((row) => row.id === item.workAreaId);
+  const done = item.done;
+
+  async function complete() {
+    try {
+      const result = await api.completeFollowUp(item.id);
+      bump();
+      toast(result.next ? t("follow.nextScheduled") : t("follow.completed"));
+    } catch (err) {
+      toast(errorText(err));
+    }
+  }
+
+  async function snooze(kind: "hour" | "tomorrow_9" | "next_week") {
+    try {
+      await api.snoozeFollowUp(item.id, kind);
+      bump();
+    } catch (err) {
+      toast(errorText(err));
+    }
+  }
+
+  return (
+    <article className="card follow">
+      <div className="spread">
+        <button
+          type="button"
+          className="check"
+          aria-checked={done}
+          aria-label={t("follow.complete", { title: item.title })}
+          onClick={() => { if (!done) void complete(); }}
+        >
+          <span className="check-box">{done ? <Icon name="check" size={16} /> : null}</span>
+        </button>
+        <button type="button" className="task-open grow" onClick={() => openSheet({ kind: "followup", followUp: item })}>
+          <span className={done ? "task-title done-title" : "task-title"}>{item.title}</span>
+          <span className="task-meta">
+            {item.caseId ? <span className="badge">{caseChip(item.caseId)}</span> : null}
+            <span>{followWhen(item, today)}</span>
+            {item.tag ? <span className="badge">{followTagLabel(item.tag)}</span> : null}
+            {agent ? <span>{agent.name}</span> : null}
+            {area ? <span>{area.name}</span> : null}
+            {item.repeat !== "none" ? <span>{t(`follow.repeat.${item.repeat}`)}</span> : null}
+          </span>
+        </button>
+      </div>
+      {!done ? (
+        <div className="snooze">
+          <button type="button" className="chip" onClick={() => void snooze("hour")}>{t("follow.snoozeHour")}</button>
+          <button type="button" className="chip" onClick={() => void snooze("tomorrow_9")}>{t("follow.snoozeTomorrow")}</button>
+          <button type="button" className="chip" onClick={() => void snooze("next_week")}>{t("follow.snoozeWeek")}</button>
+        </div>
+      ) : null}
+    </article>
+  );
+}
+
+export function FollowUpsScreen() {
+  const { epoch } = useApp();
+  const load = useLoad(async () => {
+    const [followUps, employees, areas] = await Promise.all([
+      api.followUps(),
+      api.employees(),
+      api.workAreas(),
+    ]);
+    return { followUps, employees, areas };
+  }, [epoch]);
+  const [status, setStatus] = useState<"active" | "overdue" | "done">("active");
+  const [tag, setTag] = useState<FollowUpTag | "">("");
+  const today = stockholmToday();
+
+  return (
+    <LoadGate load={load}>
+      {({ followUps, employees, areas }) => {
+        const visible = followUps.filter((item) => {
+          if (tag && item.tag !== tag) return false;
+          if (status === "done") return item.done;
+          if (item.done) return false;
+          if (status === "overdue") return isFollowUpOverdue(item, today);
+          return true;
+        }).sort((a, b) => {
+          if (status === "done") return (b.completedAt ?? "").localeCompare(a.completedAt ?? "");
+          const over = Number(!isFollowUpOverdue(a, today)) - Number(!isFollowUpOverdue(b, today));
+          if (over) return over;
+          return a.remindAt.localeCompare(b.remindAt);
+        });
+        return (
+          <div className="pad stack">
+            <header className="header" style={{ margin: "0 -16px" }}>
+              <div>
+                <h1 className="title">{t("follow.title")}</h1>
+                <p className="muted" style={{ margin: "2px 0 0" }}>{visible.length}</p>
+              </div>
+            </header>
+            <Segmented
+              dense
+              label={t("follow.title")}
+              value={status}
+              onChange={setStatus}
+              options={[
+                { value: "active", label: t("follow.filter.active") },
+                { value: "overdue", label: t("follow.filter.overdue") },
+                { value: "done", label: t("follow.filter.done") },
+              ]}
+            />
+            <div className="wrap">
+              <button type="button" className="chip" aria-pressed={tag === ""} onClick={() => setTag("")}>{t("common.all")}</button>
+              {TAGS.map((item) => (
+                <button key={item} type="button" className="chip" aria-pressed={tag === item} onClick={() => setTag(item)}>{followTagLabel(item)}</button>
+              ))}
+            </div>
+            {visible.length === 0 ? (
+              <EmptyState icon={<Icon name="followups" />} title={t("follow.empty")} />
+            ) : (
+              <div className="list">
+                {visible.map((item) => <FollowUpCard key={item.id} item={item} employees={employees} areas={areas} />)}
+              </div>
+            )}
+          </div>
+        );
+      }}
+    </LoadGate>
+  );
+}

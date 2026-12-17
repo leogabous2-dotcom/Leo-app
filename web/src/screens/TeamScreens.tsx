@@ -1,342 +1,330 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { api, errorText } from "../api/client";
-import type { Employee, Shift, Task } from "../api/types";
+import type { Employee } from "../api/types";
 import { useApp } from "../app/context";
+import type { TeamView } from "../app/router";
 import { useLoad } from "../app/useLoad";
 import { Icon } from "../components/Icons";
-import { EmptyState, LoadGate, SearchField, Segmented, SwipeRow } from "../components/Ui";
+import { EmptyState, LoadGate, SearchField, Segmented } from "../components/Ui";
 import { initials } from "../lib/text";
-import { deleteTask, TaskRow, toggleTask } from "./TodayScreen";
-import {
-  addDays, compactClock, formatDay, formatHm, formatWeekRange, hm, isoWeek, localDate, mondayOf, spansNextDay, stockholmDateTime, stockholmToday, templateOvernight, weekdayShort,
-} from "../lib/time";
+import { addDays, compactClock, dayOfMonth, formatDay, formatHm, formatWeekRange, isoWeek, localDate, mondayOf, spansNextDay, stockholmToday, weekdayShort } from "../lib/time";
 import { svCount, t } from "../strings";
-
-function nextDay(date: string): string {
-  return addDays(date, 1);
-}
+import { absenceLabel, coachLabel } from "./forms";
 
 export function TeamScreen() {
-  const { route, navigate, epoch, openSheet } = useApp();
+  const { route, navigate, openSheet, epoch } = useApp();
+  const view: TeamView = route.name === "team" ? route.view : "agents";
+  const monday = route.name === "team" ? route.monday : mondayOf(stockholmToday());
   const today = stockholmToday();
+  const load = useLoad(async () => {
+    const from = addDays(monday, -1);
+    const to = addDays(monday, 8);
+    const [employees, areas, shifts, absences] = await Promise.all([
+      api.employees(),
+      api.workAreas(),
+      api.shifts({ from, to }),
+      api.absences(),
+    ]);
+    return { employees, areas, shifts, absences };
+  }, [monday, epoch]);
   const [query, setQuery] = useState("");
   const [showArchived, setShowArchived] = useState(false);
-  const load = useLoad(async () => {
-    const [active, archived, shifts, tasks] = await Promise.all([
-      api.employees({ active: "true" }),
-      api.employees({ active: "false" }),
-      api.shifts({ from: today, to: addDays(today, 21) }),
-      api.tasks(),
-    ]);
-    return { active, archived, shifts, tasks };
-  }, [epoch, today]);
 
-  const segment = route.name === "week" ? "week" : "people";
+  function setView(next: TeamView) {
+    navigate({ name: "team", view: next, monday }, "replace");
+  }
+
   return (
-    <div className="pad">
-      <header className="header" style={{ margin: "0 -16px" }}>
-        <div>
-          <h1 className="title">{t("team.title")}</h1>
-          <TeamCount load={load} />
-        </div>
-        <button type="button" className="icon-btn accent" aria-label={t("team.addEmployee")} onClick={() => openSheet({ kind: "employee" })}>
-          <Icon name="plus" />
-        </button>
-      </header>
-      <Segmented
-        label={t("team.title")}
-        value={segment}
-        onChange={(value) => {
-          if (value === "week") navigate({ name: "week", monday: mondayOf(today) }, route.name === "week" ? "replace" : "push");
-          else navigate({ name: "team" }, "replace");
-        }}
-        options={[{ value: "people", label: t("team.segment.people") }, { value: "week", label: t("team.segment.week") }]}
-      />
-      {segment === "week" && route.name === "week" ? <WeekBody monday={route.monday} /> : (
-        <LoadGate load={load}>
-          {({ active, archived, shifts, tasks }) => {
-            const q = query.trim().toLocaleLowerCase("sv");
-            const match = (e: Employee) => !q || `${e.name} ${e.roleTitle ?? ""}`.toLocaleLowerCase("sv").includes(q);
-            const shown = active.filter(match);
-            const working = shown.filter((e) => shifts.some((s) => s.employeeId === e.id && coversDay(s, today)));
-            const off = shown.filter((e) => !working.includes(e));
-            const openOf = (id: string) => tasks.filter((task) => task.assigneeId === id && task.status !== "done").length;
-            return (
-              <div className="stack" style={{ marginTop: 12 }}>
-                <button type="button" className="link-row" onClick={() => navigate({ name: "presets" })}>
-                  <strong>{t("team.managePresets")}</strong>
-                  <span className="muted">{t("team.managePresetsHint")}</span>
-                </button>
-                <SearchField label={t("team.search")} value={query} onChange={setQuery} />
-                {!active.length && !q ? (
-                  <EmptyState icon={<Icon name="team" />} title={t("team.empty.title")} action={<button type="button" className="btn primary" onClick={() => openSheet({ kind: "employee" })}>{t("team.empty.action")}</button>} />
-                ) : null}
-                {q && !shown.length ? <p className="muted">{t("state.noResults", { query })}</p> : null}
-                <Group title={t("team.workingToday", { n: working.length })} people={working} shifts={shifts} today={today} openOf={openOf} />
-                <Group title={t("team.offToday", { n: off.length })} people={off} shifts={shifts} today={today} openOf={openOf} />
-                <button type="button" className="btn ghost" onClick={() => setShowArchived((v) => !v)}>{showArchived ? t("team.hideArchived") : t("team.showArchived")}</button>
-                {showArchived ? (
-                  <div className="stack">
-                    <h2 className="section-label">{t("team.archived")}</h2>
-                    {archived.filter(match).map((e) => <ArchivedRow key={e.id} employee={e} />)}
-                  </div>
-                ) : null}
+    <LoadGate load={load}>
+      {({ employees, areas, shifts, absences }) => {
+        const active = employees.filter((employee) => employee.active);
+        const q = query.trim().toLocaleLowerCase("sv");
+        const agents = employees.filter((employee) => {
+          if (!showArchived && !employee.active) return false;
+          if (!q) return true;
+          return `${employee.name} ${employee.roleTitle ?? ""} ${employee.skills}`.toLocaleLowerCase("sv").includes(q);
+        });
+        const areaNames = new Map(areas.map((area) => [area.id, area.name]));
+        return (
+          <div className="pad stack">
+            <header className="header" style={{ margin: "0 -16px" }}>
+              <div>
+                <h1 className="title">{t("team.title")}</h1>
+                <p className="muted" style={{ margin: "2px 0 0" }}>{svCount(active.length, "agent", "agenter")}</p>
               </div>
-            );
-          }}
-        </LoadGate>
-      )}
-    </div>
-  );
-}
+              {view === "agents" ? (
+                <button type="button" className="icon-btn" aria-label={t("team.addAgent")} onClick={() => openSheet({ kind: "employee" })}><Icon name="plus" /></button>
+              ) : view === "areas" ? (
+                <button type="button" className="icon-btn" aria-label={t("area.add")} onClick={() => openSheet({ kind: "area" })}><Icon name="plus" /></button>
+              ) : view === "absences" ? (
+                <button type="button" className="icon-btn" aria-label={t("absence.add")} onClick={() => openSheet({ kind: "absence" })}><Icon name="plus" /></button>
+              ) : (
+                <button type="button" className="icon-btn" aria-label={t("week.addShift")} onClick={() => openSheet({ kind: "shift", date: monday === mondayOf(today) ? today : monday })}><Icon name="plus" /></button>
+              )}
+            </header>
+            <Segmented
+              dense
+              label={t("team.title")}
+              value={view}
+              onChange={setView}
+              options={[
+                { value: "agents", label: t("team.segment.agents") },
+                { value: "areas", label: t("team.segment.areas") },
+                { value: "week", label: t("team.segment.week") },
+                { value: "absences", label: t("team.segment.absences") },
+              ]}
+            />
 
-function TeamCount({ load }: { load: ReturnType<typeof useLoad<{ active: Employee[] }>> }) {
-  const n = load.data?.active.length ?? 0;
-  return <p className="muted" style={{ margin: "2px 0 8px" }}>{svCount(n, "anställd", "anställda")}</p>;
-}
-
-function coversDay(shift: Shift, date: string): boolean {
-  const start = new Date(shift.startsAt).getTime();
-  const end = new Date(shift.endsAt).getTime();
-  return start < stockholmDateTime(nextDay(date), "00:00").getTime() && end > stockholmDateTime(date, "00:00").getTime();
-}
-
-function Group({ title, people, shifts, today, openOf }: {
-  title: string;
-  people: Employee[];
-  shifts: Shift[];
-  today: string;
-  openOf: (id: string) => number;
-}) {
-  const { navigate } = useApp();
-  if (!people.length) return null;
-  return (
-    <section>
-      <h2 className="section-label">{title}</h2>
-      <div className="list">
-        {people.map((e) => {
-          const mine = shifts.filter((s) => s.employeeId === e.id).sort((a, b) => a.startsAt.localeCompare(b.startsAt));
-          const todayShift = mine.find((s) => coversDay(s, today));
-          const next = mine.find((s) => new Date(s.startsAt).getTime() >= Date.now());
-          const meta = todayShift
-            ? t("team.todayShift", { start: compactClock(formatHm(todayShift.startsAt)), end: compactClock(formatHm(todayShift.endsAt)) })
-            : next
-              ? t("team.nextShift", { date: formatDay(next.startsAt), time: formatHm(next.startsAt) })
-              : "";
-          return (
-            <button key={e.id} type="button" className="person" onClick={() => navigate({ name: "employee", id: e.id })}>
-              <span className="avatar">{initials(e.name)}</span>
-              <span>
-                <strong>{e.name}</strong>
-                <span className="muted" style={{ display: "block" }}>{e.roleTitle ?? meta}</span>
-                {e.roleTitle && meta ? <span className="muted">{meta}</span> : null}
-              </span>
-              <span className="row">
-                <span className="badge">{svCount(openOf(e.id), "öppen", "öppna")}</span>
-                <Icon name="chevron" />
-              </span>
-            </button>
-          );
-        })}
-      </div>
-    </section>
-  );
-}
-
-function ArchivedRow({ employee }: { employee: Employee }) {
-  const { bump, toast } = useApp();
-  return (
-    <div className="spread card">
-      <span>{employee.name}</span>
-      <button
-        type="button"
-        className="btn secondary inline"
-        onClick={async () => {
-          try { await api.restoreEmployee(employee.id); bump(); }
-          catch (err) { toast(errorText(err)); }
-        }}
-      >{t("employee.restore")}</button>
-    </div>
-  );
-}
-
-export function WeekBody({ monday }: { monday: string }) {
-  const { navigate, epoch, openSheet } = useApp();
-  const today = stockholmToday();
-  const days = useMemo(() => Array.from({ length: 7 }, (_, i) => addDays(monday, i)), [monday]);
-  const load = useLoad(async () => {
-    const [employees, shifts] = await Promise.all([
-      api.employees({ active: "true" }),
-      api.shifts({ from: monday, to: addDays(monday, 6) }),
-    ]);
-    return { employees, shifts };
-  }, [monday, epoch]);
-  const names = new Map((load.data?.employees ?? []).map((e) => [e.id, e.name]));
-  return (
-    <div style={{ marginTop: 12 }}>
-      <div className="spread">
-        <button type="button" className="icon-btn" aria-label={t("week.previous")} onClick={() => navigate({ name: "week", monday: addDays(monday, -7) }, "replace")}>‹</button>
-        <div style={{ textAlign: "center" }}>
-          <strong>{t("week.title", { n: isoWeek(monday), range: formatWeekRange(monday) })}</strong>
-          {monday !== mondayOf(today) ? (
-            <button type="button" className="btn ghost inline" onClick={() => navigate({ name: "week", monday: mondayOf(today) }, "replace")}>{t("week.thisWeek")}</button>
-          ) : null}
-        </div>
-        <button type="button" className="icon-btn" aria-label={t("week.next")} onClick={() => navigate({ name: "week", monday: addDays(monday, 7) }, "replace")}>›</button>
-      </div>
-      <LoadGate load={load}>
-        {({ shifts }) => (
-          <div>
-            {days.map((day) => {
-              const rows = shifts.filter((s) => localDate(new Date(s.startsAt)) === day);
-              return (
-                <div key={day} className="day-row">
-                  <div className="day-col">
-                    <span className="day-name">{weekdayShort(day)}</span>
-                    <button type="button" className={day === today ? "day-num today" : "day-num"} onClick={() => openSheet({ kind: "shift", date: day })}>
-                      {Number(day.slice(8))}
-                    </button>
+            {view === "agents" ? (
+              <>
+                <SearchField label={t("team.search")} value={query} onChange={setQuery} />
+                <button type="button" className="btn ghost" onClick={() => setShowArchived((v) => !v)}>{showArchived ? t("team.hideArchived") : t("team.showArchived")}</button>
+                {agents.length === 0 ? (
+                  <EmptyState icon={<Icon name="team" />} title={q ? t("state.noResults", { query }) : t("team.empty.title")} action={<button type="button" className="btn primary" onClick={() => openSheet({ kind: "employee" })}>{t("team.empty.action")}</button>} />
+                ) : (
+                  <div className="list">
+                    {agents.map((employee) => (
+                      <button key={employee.id} type="button" className="person" onClick={() => navigate({ name: "employee", id: employee.id })}>
+                        <span className="avatar">{initials(employee.name)}</span>
+                        <span>
+                          <strong>{employee.name}</strong>
+                          <span className="muted" style={{ display: "block" }}>{employee.roleTitle || t("agent.field.role")}</span>
+                          <span className="muted" style={{ display: "block" }}>{t("agent.lastOneOnOne")}: {employee.lastOneOnOneOn ? formatDay(employee.lastOneOnOneOn) : t("agent.lastNever")}</span>
+                        </span>
+                        <span>
+                          {employee.oneOnOneOverdue && !employee.lastOneOnOneOn ? <span className="badge warn">{t("agent.oneOnOneNever")}</span> : null}
+                          {employee.oneOnOneOverdue && employee.lastOneOnOneOn ? <span className="badge high">{t("agent.oneOnOneDue")}</span> : null}
+                          {!employee.active ? <span className="badge">{t("team.archived")}</span> : null}
+                        </span>
+                      </button>
+                    ))}
                   </div>
-                  <div className="wrap">
-                    {rows.length ? rows.map((shift) => {
-                      const night = spansNextDay(shift.startsAt, shift.endsAt);
-                      return (
-                        <button key={shift.id} type="button" className={day === today ? "shift-chip today" : "shift-chip"} onClick={() => openSheet({ kind: "shift", shift })}>
-                          {names.get(shift.employeeId) ?? ""} {compactClock(formatHm(shift.startsAt))}–{compactClock(formatHm(shift.endsAt))}{night ? ` ${t("shift.overnight")}` : ""}
-                        </button>
-                      );
-                    }) : <span className="muted">{t("week.emptyDay")}</span>}
+                )}
+              </>
+            ) : null}
+
+            {view === "areas" ? (
+              <div className="list">
+                {areas.length === 0 ? <p className="muted">{t("area.empty")}</p> : areas.map((area) => (
+                  <button key={area.id} type="button" className="card" style={{ textAlign: "left", width: "100%" }} onClick={() => openSheet({ kind: "area", area })}>
+                    <div className="spread">
+                      <strong>{area.name}</strong>
+                      {area.archived ? <span className="badge">{t("team.archived")}</span> : <span className="badge">{t("area.minLabel", { n: area.minStaff })}</span>}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            ) : null}
+
+            {view === "week" ? (
+              <>
+                <div className="spread">
+                  <button type="button" className="icon-btn" aria-label={t("week.previous")} onClick={() => navigate({ name: "team", view: "week", monday: addDays(monday, -7) }, "replace")}>‹</button>
+                  <div style={{ textAlign: "center" }}>
+                    <strong>{t("week.title", { n: isoWeek(monday), range: formatWeekRange(monday) })}</strong>
+                    <div><button type="button" className="btn ghost inline" onClick={() => navigate({ name: "team", view: "week", monday: mondayOf(today) }, "replace")}>{t("week.thisWeek")}</button></div>
                   </div>
+                  <button type="button" className="icon-btn" aria-label={t("week.next")} onClick={() => navigate({ name: "team", view: "week", monday: addDays(monday, 7) }, "replace")}>›</button>
                 </div>
-              );
-            })}
-          </div>
-        )}
-      </LoadGate>
-    </div>
-  );
-}
+                <button type="button" className="btn ghost" onClick={() => navigate({ name: "presets" })}>{t("team.managePresets")}</button>
+                <div>
+                  {Array.from({ length: 7 }, (_, i) => addDays(monday, i)).map((day) => {
+                    const rows = shifts.filter((shift) => localDate(new Date(shift.startsAt)) === day);
+                    return (
+                      <div key={day} className="day-row">
+                        <div className="day-col">
+                          <span className="day-name">{weekdayShort(day)}</span>
+                          <button type="button" className={day === today ? "day-num today" : "day-num"} aria-label={formatDay(day)} onClick={() => openSheet({ kind: "shift", date: day })}>{dayOfMonth(day)}</button>
+                        </div>
+                        <div className="wrap">
+                          {rows.length === 0 ? <span className="muted">{t("week.emptyDay")}</span> : rows.map((shift) => {
+                            const person = employees.find((employee) => employee.id === shift.employeeId);
+                            const night = spansNextDay(shift.startsAt, shift.endsAt);
+                            const area = shift.workAreaId ? areaNames.get(shift.workAreaId) : "";
+                            const off = absences.find((absence) => absence.employeeId === shift.employeeId && absence.startsOn <= day && absence.endsOn >= day);
+                            const mark = off ? (off.kind === "late" ? ` · ${t("absence.late")}` : ` · ${t("today.absentMark")}`) : "";
+                            return (
+                              <button key={shift.id} type="button" className="shift-chip" aria-current={day === today ? "date" : undefined} onClick={() => openSheet({ kind: "shift", shift })}>
+                                {person?.name ?? t("shift.field.employee")} {compactClock(formatHm(shift.startsAt))}–{compactClock(formatHm(shift.endsAt))}
+                                {night ? ` ${t("shift.overnight")}` : ""}
+                                {area ? ` · ${area}` : ""}
+                                {mark}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            ) : null}
 
-export function WeekScreen() {
-  const { route } = useApp();
-  if (route.name !== "week") return null;
-  return (
-    <div className="pad">
-      <header className="header" style={{ margin: "0 -16px" }}>
-        <h1 className="title">{t("team.segment.week")}</h1>
-      </header>
-      <WeekBody monday={route.monday} />
-    </div>
+            {view === "absences" ? (
+              absences.length === 0 ? <p className="muted">{t("absence.empty")}</p> : (
+                <div className="list">
+                  {absences.map((absence) => {
+                    const person = employees.find((employee) => employee.id === absence.employeeId);
+                    return (
+                      <button key={absence.id} type="button" className="card" style={{ textAlign: "left", width: "100%" }} onClick={() => openSheet({ kind: "absence", absence })}>
+                        <div className="spread">
+                          <strong>{person?.name ?? t("shift.field.employee")}</strong>
+                          <span className="badge">{absenceLabel(absence.kind)}</span>
+                        </div>
+                        <span className="muted">{formatDay(absence.startsOn)} – {formatDay(absence.endsOn)}{absence.note ? ` · ${absence.note}` : ""}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )
+            ) : null}
+          </div>
+        );
+      }}
+    </LoadGate>
   );
 }
 
 export function EmployeeScreen() {
-  const { route, epoch, bump, back, navigate, openSheet, toast } = useApp();
+  const { route, navigate, back, openSheet, bump, epoch } = useApp();
   const id = route.name === "employee" ? route.id : "";
+  const load = useLoad(() => api.employee(id), [id, epoch]);
+  const areas = useLoad(() => api.workAreas(), [epoch]);
   const today = stockholmToday();
   const monday = mondayOf(today);
-  const load = useLoad(async () => {
-    const [detail, shifts, tasks] = await Promise.all([
-      api.employee(id),
-      api.shifts({ employeeId: id, from: monday, to: addDays(monday, 6) }),
-      api.tasks(),
-    ]);
-    return { detail, shifts, tasks };
-  }, [id, epoch]);
-  const [local, setLocal] = useState<Record<string, Task>>({});
-  if (!id) return null;
+
   return (
     <LoadGate load={load}>
-      {({ detail, shifts, tasks }) => {
-        const people = new Map<string, Employee>([[detail.id, detail]]);
-        const assigned = tasks.filter((task) => task.assigneeId === id).map((task) => local[task.id] ?? task);
-        const open = assigned.filter((task) => task.status !== "done");
+      {(employee) => {
+        const names = new Map((areas.data ?? []).map((area) => [area.id, area.name]));
+        const weekShifts = employee.upcomingShifts.filter((shift) => {
+          const day = localDate(new Date(shift.startsAt));
+          return day >= monday && day <= addDays(monday, 6);
+        });
         return (
-          <div className="pad">
+          <div className="pad stack">
             <header className="header header-stack" style={{ margin: "0 -16px" }}>
               <button type="button" className="icon-btn" aria-label={t("common.back")} onClick={back}><Icon name="back" /></button>
-              <h1 className="nav-title">{detail.name}</h1>
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label={t("common.more")}
-                onClick={() => openSheet({
-                  kind: "menu",
-                  title: detail.name,
-                  actions: [
-                    { id: "edit", label: t("employee.edit"), run: () => openSheet({ kind: "employee", employee: detail }) },
-                    {
-                      id: "archive",
-                      label: t("employee.archive"),
-                      danger: true,
-                      run: () => openSheet({
-                        kind: "confirm",
-                        title: t("employee.archive"),
-                        body: t("employee.archiveBody", { name: detail.name }),
-                        confirm: t("employee.archive"),
-                        onConfirm: async () => {
-                          await api.archiveEmployee(detail.id);
-                          bump();
-                          back();
-                        },
-                      }),
-                    },
-                  ],
-                })}
-              >
-                <Icon name="more" />
-              </button>
+              <h1 className="nav-title grow">{employee.name}</h1>
+              <button type="button" className="icon-btn" aria-label={t("common.more")} onClick={() => openSheet({
+                kind: "menu",
+                title: employee.name,
+                actions: [
+                  { id: "edit", label: t("agent.edit"), run: () => openSheet({ kind: "employee", employee }) },
+                  employee.active
+                    ? { id: "archive", label: t("agent.archive"), danger: true, run: () => openSheet({
+                      kind: "confirm",
+                      title: t("agent.archive"),
+                      body: t("agent.archiveBody", { name: employee.name }),
+                      confirm: t("agent.archive"),
+                      onConfirm: async () => { await api.archiveEmployee(employee.id); bump(); },
+                    }) }
+                    : { id: "restore", label: t("agent.restore"), run: () => { void api.restoreEmployee(employee.id).then(bump); } },
+                ],
+              })}><Icon name="more" /></button>
             </header>
-            <div style={{ textAlign: "center", marginBottom: 12 }}>
-              <div className="avatar" style={{ width: 72, height: 72, margin: "0 auto 8px", fontSize: 24 }}>{initials(detail.name)}</div>
-              {detail.roleTitle ? <p className="muted" style={{ margin: 0 }}>{detail.roleTitle}</p> : null}
+            <div className="card">
+              <div className="row">
+                <span className="avatar">{initials(employee.name)}</span>
+                <div>
+                  <strong>{employee.name}</strong>
+                  <div className="muted">{employee.roleTitle}</div>
+                </div>
+              </div>
+              <p style={{ margin: "8px 0 0" }}>
+                {employee.oneOnOneOverdue && !employee.lastOneOnOneOn ? <span className="badge warn">{t("agent.oneOnOneNever")}</span> : null}
+                {employee.oneOnOneOverdue && employee.lastOneOnOneOn ? <span className="badge high">{t("agent.oneOnOneDue")}</span> : null}
+                {" "}
+                <span className="muted">{t("agent.lastOneOnOne")}: {employee.lastOneOnOneOn ? formatDay(employee.lastOneOnOneOn) : t("agent.lastNever")}</span>
+              </p>
+              <div className="wrap" style={{ marginTop: 8 }}>
+                {employee.phone ? <a className="btn secondary inline" href={`tel:${employee.phone}`}>{t("agent.call")}</a> : null}
+                {employee.email ? <a className="btn secondary inline" href={`mailto:${employee.email}`}>{t("agent.email")}</a> : null}
+                <button type="button" className="btn secondary inline" onClick={() => navigate({ name: "note", id: "new", employeeId: employee.id })}>{t("agent.note")}</button>
+              </div>
             </div>
-            <div className="row" style={{ justifyContent: "center" }}>
-              {detail.phone ? <a className="btn secondary inline" href={`tel:${detail.phone}`}><Icon name="phone" size={18} /> {t("employee.call")}</a> : <button type="button" className="btn secondary inline" disabled>{t("employee.call")}</button>}
-              {detail.email ? <a className="btn secondary inline" href={`mailto:${detail.email}`}><Icon name="mail" size={18} /> {t("employee.email")}</a> : <button type="button" className="btn secondary inline" disabled>{t("employee.email")}</button>}
-              <button type="button" className="btn secondary inline" onClick={() => navigate({ name: "note", id: "new", employeeId: detail.id })}>{t("employee.note")}</button>
-            </div>
-            <div className="spread">
-              <h2 className="section-label">{t("employee.shiftsThisWeek")}</h2>
-              <button type="button" className="btn ghost inline" onClick={() => openSheet({ kind: "shift", employeeId: detail.id, date: today })}>{t("employee.addShift")}</button>
-            </div>
-            <div className="list">
-              {shifts.map((shift) => (
-                <button key={shift.id} type="button" className="card" style={{ textAlign: "left" }} onClick={() => openSheet({ kind: "shift", shift })}>
-                  <strong>{localDate(new Date(shift.startsAt)) === today ? t("employee.today") : formatDay(shift.startsAt)}</strong>
-                  <span className="muted"> {formatHm(shift.startsAt)}–{formatHm(shift.endsAt)}{spansNextDay(shift.startsAt, shift.endsAt) ? ` ${t("shift.overnight")}` : ""}</span>
-                </button>
-              ))}
-            </div>
-            <div className="spread">
-              <h2 className="section-label">Tilldelade uppgifter · {svCount(open.length, "öppen", "öppna")}</h2>
-              <button type="button" className="btn ghost inline" onClick={() => openSheet({ kind: "quick", tab: "task", assigneeId: detail.id })}>{t("employee.assign")}</button>
-            </div>
-            <div className="list">
-              {assigned.map((task) => (
-                <TaskRow
-                  key={task.id}
-                  task={task}
-                  today={today}
-                  people={people}
-                  onOpen={() => openSheet({ kind: "task", task })}
-                  onToggle={() => toggleTask(task, setLocal, bump, toast)}
-                  onDelete={() => deleteTask(task, bump, toast)}
-                />
-              ))}
-            </div>
-            <div className="spread">
-              <h2 className="section-label">Anteckningar · {svCount(detail.latestNotes.length, "anteckning", "anteckningar")}</h2>
-              <button type="button" className="btn ghost inline" onClick={() => navigate({ name: "notes", employeeId: detail.id })}>{t("common.seeAll")}</button>
-            </div>
-            <div className="list">
-              {detail.latestNotes.slice(0, 3).map((note) => (
-                <button key={note.id} type="button" className="note-card" onClick={() => navigate({ name: "note", id: note.id, employeeId: detail.id })}>
-                  <strong>{note.title || note.body.split("\n")[0]}</strong>
-                  <span className="muted">{formatDay(note.updatedAt)}</span>
-                </button>
-              ))}
-            </div>
+            <section>
+              <h2 className="section-label">{t("agent.areas")}</h2>
+              <div className="wrap">
+                {employee.workAreaIds.length === 0 ? <span className="muted">{t("shift.noArea")}</span> : employee.workAreaIds.map((areaId) => (
+                  <span key={areaId} className="badge accent">{names.get(areaId) ?? areaId}</span>
+                ))}
+              </div>
+            </section>
+            {employee.skills ? <section><h2 className="section-label">{t("agent.skills")}</h2><p style={{ margin: 0 }}>{employee.skills}</p></section> : null}
+            {employee.goals ? <section><h2 className="section-label">{t("agent.goals")}</h2><p style={{ margin: 0 }}>{employee.goals}</p></section> : null}
+
+            <section>
+              <div className="spread">
+                <h2 className="section-label" style={{ margin: 0 }}>{t("agent.coaching")}</h2>
+                <button type="button" className="btn ghost inline" onClick={() => openSheet({ kind: "coaching", employeeId: employee.id })}>{t("agent.addCoaching")}</button>
+              </div>
+              {employee.coaching.length === 0 ? <p className="muted">{t("coach.empty")}</p> : (
+                <div className="list" style={{ marginTop: 8 }}>
+                  {employee.coaching.map((entry) => (
+                    <article key={entry.id} className="card">
+                      <div className="spread">
+                        <span className="badge accent">{coachLabel(entry.kind)}</span>
+                        <span className="muted">{formatDay(entry.occurredAt)}</span>
+                      </div>
+                      <p style={{ margin: "8px 0 0" }}>{entry.body}</p>
+                      <button type="button" className="btn ghost" onClick={() => { void api.deleteCoaching(entry.id).then(bump).catch((err) => openSheet({ kind: "confirm", title: t("state.saveError"), body: errorText(err), confirm: t("common.close"), onConfirm: () => {} })); }}>{t("coach.delete")}</button>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <section>
+              <div className="spread">
+                <h2 className="section-label" style={{ margin: 0 }}>{t("agent.absences")}</h2>
+                <button type="button" className="btn ghost inline" onClick={() => openSheet({ kind: "absence", employeeId: employee.id })}>{t("agent.addAbsence")}</button>
+              </div>
+              {employee.absences.length === 0 ? <p className="muted">{t("absence.empty")}</p> : (
+                <div className="list" style={{ marginTop: 8 }}>
+                  {employee.absences.map((absence) => (
+                    <button key={absence.id} type="button" className="card" style={{ textAlign: "left" }} onClick={() => openSheet({ kind: "absence", absence, employeeId: employee.id })}>
+                      <strong>{absenceLabel(absence.kind)}</strong>
+                      <span className="muted" style={{ display: "block" }}>{formatDay(absence.startsOn)} – {formatDay(absence.endsOn)}{absence.note ? ` · ${absence.note}` : ""}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <section>
+              <div className="spread">
+                <h2 className="section-label" style={{ margin: 0 }}>{t("agent.shifts")}</h2>
+                <button type="button" className="btn ghost inline" onClick={() => openSheet({ kind: "shift", employeeId: employee.id, date: today })}>{t("agent.addShift")}</button>
+              </div>
+              {weekShifts.length === 0 ? <p className="muted">{t("week.emptyDay")}</p> : (
+                <div className="wrap" style={{ marginTop: 8 }}>
+                  {weekShifts.map((shift) => (
+                    <button key={shift.id} type="button" className="shift-chip" onClick={() => openSheet({ kind: "shift", shift, employeeId: employee.id })}>
+                      {formatDay(shift.startsAt)} {formatHm(shift.startsAt)}–{formatHm(shift.endsAt)}
+                      {spansNextDay(shift.startsAt, shift.endsAt) ? ` ${t("shift.overnight")}` : ""}
+                      {shift.workAreaId ? ` · ${names.get(shift.workAreaId) ?? ""}` : ""}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {employee.openFollowUps.length ? (
+              <section>
+                <h2 className="section-label">{t("agent.followUps")}</h2>
+                <div className="list">
+                  {employee.openFollowUps.map((item) => (
+                    <button key={item.id} type="button" className="card" style={{ textAlign: "left" }} onClick={() => openSheet({ kind: "followup", followUp: item, employeeId: employee.id })}>
+                      <strong>{item.title}</strong>
+                      <span className="muted" style={{ display: "block" }}>{formatDay(item.remindAt)}{item.caseId ? ` · #${item.caseId}` : ""}</span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            ) : null}
+
+            <button type="button" className="btn secondary" onClick={() => navigate({ name: "notes", employeeId: employee.id })}>{t("agent.notes")}</button>
           </div>
         );
       }}
@@ -345,44 +333,26 @@ export function EmployeeScreen() {
 }
 
 export function PresetsScreen() {
-  const { epoch, back, openSheet, bump, toast } = useApp();
+  const { back, openSheet, epoch } = useApp();
   const load = useLoad(() => api.templates(), [epoch]);
   return (
     <div className="pad">
       <header className="header header-stack" style={{ margin: "0 -16px" }}>
         <button type="button" className="icon-btn" aria-label={t("common.back")} onClick={back}><Icon name="back" /></button>
-        <h1 className="nav-title">{t("presets.title")}</h1>
-        <button type="button" className="icon-btn accent" aria-label={t("presets.add")} onClick={() => openSheet({ kind: "template" })}><Icon name="plus" /></button>
+        <h1 className="nav-title grow">{t("presets.title")}</h1>
+        <button type="button" className="icon-btn" aria-label={t("presets.add")} onClick={() => openSheet({ kind: "template" })}><Icon name="plus" /></button>
       </header>
       <LoadGate load={load}>
-        {(items) => items.length === 0 ? (
+        {(templates) => templates.length === 0 ? (
           <EmptyState icon={<Icon name="calendar" />} title={t("presets.empty.title")} action={<button type="button" className="btn primary" onClick={() => openSheet({ kind: "template" })}>{t("presets.add")}</button>} />
         ) : (
           <div className="list">
-            {items.map((tpl) => {
-              const night = tpl.overnight || templateOvernight(tpl.startTime, tpl.endTime);
-              return (
-                <SwipeRow
-                  key={tpl.id}
-                  label={t("common.delete")}
-                  onDelete={async () => {
-                    try {
-                      await api.deleteTemplate(tpl.id);
-                      bump();
-                      toast(t("common.delete"), async () => {
-                        await api.createTemplate({ name: tpl.name, startTime: hm(tpl.startTime), endTime: hm(tpl.endTime), location: tpl.location });
-                        bump();
-                      });
-                    } catch (err) { toast(errorText(err)); }
-                  }}
-                >
-                  <button type="button" className="preset" style={{ width: "100%", border: 0 }} onClick={() => openSheet({ kind: "template", template: tpl })}>
-                    <strong>{tpl.name}</strong>
-                    <span className="muted">{hm(tpl.startTime)}–{hm(tpl.endTime)}{night ? ` ${t("shift.overnight")}` : ""}</span>
-                  </button>
-                </SwipeRow>
-              );
-            })}
+            {templates.map((tpl) => (
+              <button key={tpl.id} type="button" className="preset" onClick={() => openSheet({ kind: "template", template: tpl })}>
+                <strong>{tpl.name}</strong>
+                <span className="muted">{tpl.startTime.slice(0, 5)}–{tpl.endTime.slice(0, 5)}{tpl.overnight ? ` ${t("shift.overnight")}` : ""}</span>
+              </button>
+            ))}
           </div>
         )}
       </LoadGate>

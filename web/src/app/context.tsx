@@ -1,16 +1,21 @@
 import { createContext, useContext, type ReactNode } from "react";
-import type { Employee, Shift, ShiftTemplate, Task, Transaction, User } from "../api/types";
+import type { Absence, Employee, FollowUp, Shift, ShiftTemplate, Task, User, WorkArea } from "../api/types";
 import type { Route } from "./router";
 
+export type QuickTab = "task" | "followup" | "note";
+
 export type SheetState =
-  | { kind: "quick"; tab: "task" | "shift" | "expense" | "note"; assigneeId?: string; date?: string }
+  | { kind: "quick"; tab: QuickTab; employeeId?: string; date?: string }
   | { kind: "task"; task: Task }
+  | { kind: "followup"; followUp?: FollowUp; employeeId?: string }
   | { kind: "shift"; shift?: Shift; employeeId?: string; date?: string }
-  | { kind: "expense"; transaction?: Transaction }
   | { kind: "employee"; employee?: Employee }
-  | { kind: "account" }
-  | { kind: "budget"; categoryId: string; categoryName: string; month: string; limitMinor: number | null }
+  | { kind: "area"; area?: WorkArea }
+  | { kind: "absence"; absence?: Absence; employeeId?: string }
+  | { kind: "coaching"; employeeId: string }
   | { kind: "template"; template?: ShiftTemplate }
+  | { kind: "account" }
+  | { kind: "backup" }
   | { kind: "confirm"; title: string; body: string; confirm: string; onConfirm: () => Promise<void> | void }
   | { kind: "menu"; title: string; actions: { id: string; label: string; danger?: boolean; run: () => void }[] };
 

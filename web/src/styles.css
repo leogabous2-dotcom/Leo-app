@@ -225,6 +225,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
 }
 .card + .card { margin-top: 12px; }
 .list { display: flex; flex-direction: column; gap: 8px; }
+.list > .card + .card { margin-top: 0; }
 
 .btn {
   min-height: 52px;
@@ -271,6 +272,7 @@ label.block { display: flex; flex-direction: column; gap: 6px; font-size: 13px; 
   padding: 0 8px;
 }
 .seg button[aria-pressed="true"] { background: var(--surface); color: var(--text); }
+.seg.dense button { font-size: 12px; padding: 0 2px; }
 
 .chip {
   display: inline-flex;
@@ -559,6 +561,14 @@ label.block { display: flex; flex-direction: column; gap: 6px; font-size: 13px; 
   padding: 10px 12px;
   font-size: 14px;
 }
+.banner.in { margin: 12px 0 0; }
+.banner strong { display: block; margin-bottom: 6px; }
+.pill-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.snooze { display: flex; flex-wrap: wrap; gap: 8px; }
+.follow { display: flex; flex-direction: column; gap: 8px; }
+.area-card { display: flex; flex-direction: column; gap: 4px; }
+.check-line { display: flex; align-items: center; gap: 4px; min-height: 44px; }
+.done-title { text-decoration: line-through; color: var(--text-secondary); }
 .error-card { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
 .empty { text-align: center; padding: 28px 8px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
 .empty-icon {

@@ -16,8 +16,28 @@ export type Employee = {
   email: string | null;
   active: boolean;
   startedOn: string | null;
+  skills: string;
+  goals: string;
+  workAreaIds: string[];
+  /** Stockholm date YYYY-MM-DD, or null when Leo has never logged a 1:1. */
+  lastOneOnOneOn: string | null;
+  /** Calendar-day threshold. Default 14. */
+  oneOnOneIntervalDays: number;
+  /** Stockholm calendar days since lastOneOnOneOn. Null when there has never been one. */
+  daysSinceLastOneOnOne: number | null;
+  /** True when lastOneOnOneOn is null or daysSinceLastOneOnOne >= oneOnOneIntervalDays. */
+  oneOnOneOverdue: boolean;
   createdAt: string;
   updatedAt: string;
+};
+
+export type WorkArea = {
+  id: string;
+  name: string;
+  minStaff: number;
+  archived: boolean;
+  sort: number;
+  createdAt: string;
 };
 
 export type Shift = {
@@ -25,8 +45,77 @@ export type Shift = {
   employeeId: string;
   startsAt: string;
   endsAt: string;
-  location: string | null;
+  workAreaId: string | null;
   note: string | null;
+};
+
+export type ShiftTemplate = {
+  id: string;
+  name: string;
+  startTime: string;
+  endTime: string;
+  overnight: boolean;
+  location: string | null;
+  createdAt: string;
+};
+
+export type AbsenceKind = "sick" | "vab" | "vacation" | "leave" | "other" | "late";
+
+export type Absence = {
+  id: string;
+  employeeId: string;
+  kind: AbsenceKind;
+  startsOn: string;
+  endsOn: string;
+  note: string | null;
+  createdAt: string;
+};
+
+export type CoachingKind = "praise" | "development" | "one_on_one" | "coaching";
+
+export type CoachingEntry = {
+  id: string;
+  employeeId: string;
+  kind: CoachingKind;
+  body: string;
+  occurredAt: string;
+  createdAt: string;
+};
+
+export type FollowUpRepeat = "none" | "daily" | "weekly" | "biweekly" | "every4weeks" | "monthly";
+
+export type FollowUpTag = "escalation" | "callback" | "one_on_one" | "handover";
+
+export type FollowUp = {
+  id: string;
+  title: string;
+  remindAt: string;
+  allDay: boolean;
+  employeeId: string | null;
+  workAreaId: string | null;
+  repeat: FollowUpRepeat;
+  tag: FollowUpTag | null;
+  caseId: string | null;
+  done: boolean;
+  completedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type SnoozeKind = "hour" | "tomorrow_9" | "next_week";
+
+export type NoteTag = "one_on_one" | "coaching" | "escalation" | "handover";
+
+export type Note = {
+  id: string;
+  employeeId: string | null;
+  workAreaId: string | null;
+  tag: NoteTag | null;
+  title: string | null;
+  body: string;
+  pinned: boolean;
+  createdAt: string;
+  updatedAt: string;
 };
 
 export type TaskStatus = "todo" | "in_progress" | "done";
@@ -46,104 +135,63 @@ export type Task = {
   updatedAt: string;
 };
 
-export type CalEvent = {
+export type ChecklistTemplateId = "morning" | "handover";
+
+export type ChecklistItemView = {
   id: string;
+  label: string;
+  done: boolean;
+};
+
+export type ChecklistTemplateView = {
+  id: ChecklistTemplateId;
   title: string;
-  startsAt: string;
-  endsAt: string | null;
-  location: string | null;
-  description: string | null;
+  enabled: boolean;
+  items: ChecklistItemView[];
 };
 
-export type Note = {
-  id: string;
-  employeeId: string | null;
-  taskId: string | null;
-  title: string | null;
-  body: string;
-  pinned: boolean;
-  createdAt: string;
-  updatedAt: string;
-};
-
-export type Category = {
-  id: string;
-  name: string;
-  kind: "income" | "expense";
-  color: string | null;
-  icon: string | null;
-  archived: boolean;
-};
-
-export type TxKind = "income" | "expense";
-
-export type Transaction = {
-  id: string;
-  categoryId: string | null;
-  kind: TxKind;
-  amountMinor: number;
-  occurredOn: string;
-  description: string | null;
-  source: string;
-  externalRef: string | null;
-  createdAt: string;
-};
-
-export type Budget = {
-  id: string;
-  categoryId: string;
-  month: string;
-  limitMinor: number;
-};
-
-export type CategorySpend = {
-  categoryId: string | null;
-  spent: number;
-  limit: number | null;
-  remaining: number | null;
-};
-
-export type Summary = {
-  month: string;
-  income: number;
-  expenses: number;
-  net: number;
-  byCategory: CategorySpend[];
-  daily: { date: string; spent: number }[];
-};
-
-export type Today = {
+export type ChecklistDay = {
   date: string;
+  templates: ChecklistTemplateView[];
+};
+
+export type ChecklistState = {
+  enabled: Record<ChecklistTemplateId, boolean>;
+  ticks: Record<string, string[]>;
+};
+
+export type AreaPerson = {
+  employee: Employee;
+  /** Absence today other than late. Excluded from assignedCount. */
+  absent: boolean;
+  /** Late today. Still counts toward assignedCount. */
+  late: boolean;
+};
+
+export type AreaCoverage = {
+  area: WorkArea;
+  people: AreaPerson[];
+  assignedCount: number;
+  understaffed: boolean;
+};
+
+export type TodayBoard = {
+  date: string;
+  followUps: FollowUp[];
+  areas: AreaCoverage[];
+  absences: Absence[];
   tasksDue: Task[];
   overdueTasks: Task[];
-  events: CalEvent[];
   shifts: Shift[];
-  spentToday: number;
-  monthBudgetSummary: {
-    month: string;
-    income: number;
-    expenses: number;
-    net: number;
-    totalLimit: number;
-    budgetedSpent: number;
-    remaining: number;
-  };
-};
-
-export type ShiftTemplate = {
-  id: string;
-  name: string;
-  startTime: string;
-  endTime: string;
-  overnight: boolean;
-  location: string | null;
-  createdAt: string;
 };
 
 export type EmployeeDetail = Employee & {
   upcomingShifts: Shift[];
   openTasks: Task[];
   latestNotes: Note[];
+  coaching: CoachingEntry[];
+  absences: Absence[];
+  openFollowUps: FollowUp[];
 };
 
 export type Page<T> = { items: T[]; nextCursor: string | null };
@@ -158,34 +206,138 @@ export type TaskWrite = {
   status?: TaskStatus;
 };
 
-export type ShiftWrite = {
-  employeeId?: string;
-  startsAt?: string;
-  endsAt?: string;
-  location?: string | null;
-  note?: string | null;
-};
-
 export type EmployeeWrite = {
   name?: string;
   roleTitle?: string | null;
   phone?: string | null;
   email?: string | null;
   startedOn?: string | null;
+  skills?: string;
+  goals?: string;
+  workAreaIds?: string[];
+};
+
+export type WorkAreaWrite = {
+  name?: string;
+  minStaff?: number;
+  archived?: boolean;
+};
+
+export type ShiftWrite = {
+  employeeId?: string;
+  startsAt?: string;
+  endsAt?: string;
+  workAreaId?: string | null;
+  note?: string | null;
+};
+
+export type TemplateWrite = {
+  name?: string;
+  startTime?: string;
+  endTime?: string;
+  location?: string | null;
+};
+
+export type AbsenceWrite = {
+  employeeId?: string;
+  kind?: AbsenceKind;
+  startsOn?: string;
+  endsOn?: string;
+  note?: string | null;
+};
+
+export type CoachingWrite = {
+  employeeId: string;
+  kind: CoachingKind;
+  body: string;
+  occurredAt?: string;
+  remindEveryWeeks?: 2 | 4 | null;
+};
+
+export type FollowUpWrite = {
+  title?: string;
+  remindAt?: string | null;
+  allDay?: boolean;
+  employeeId?: string | null;
+  workAreaId?: string | null;
+  repeat?: FollowUpRepeat;
+  tag?: FollowUpTag | null;
+  caseId?: string | null;
+  done?: boolean;
 };
 
 export type NoteWrite = {
   body?: string;
   title?: string | null;
   employeeId?: string | null;
-  taskId?: string | null;
+  workAreaId?: string | null;
+  tag?: NoteTag | null;
   pinned?: boolean;
 };
 
-export type TransactionWrite = {
-  kind?: TxKind;
-  amountMinor?: number;
-  occurredOn?: string;
-  categoryId?: string | null;
-  description?: string | null;
+export type NoteQuery = {
+  q?: string;
+  employeeId?: string;
+  workAreaId?: string;
+  tag?: NoteTag;
+};
+
+export type LeoApi = {
+  me: () => Promise<{ user: User }>;
+  login: (email: string, password: string) => Promise<{ user: User }>;
+  logout: () => Promise<void>;
+  logoutAll: () => Promise<void>;
+
+  today: (date?: string) => Promise<TodayBoard>;
+  handover: (date?: string) => Promise<string>;
+
+  tasks: () => Promise<Task[]>;
+  createTask: (body: TaskWrite) => Promise<Task>;
+  patchTask: (id: string, body: TaskWrite) => Promise<Task>;
+  deleteTask: (id: string) => Promise<void>;
+
+  employees: (query?: { active?: "true" | "false" }) => Promise<Employee[]>;
+  employee: (id: string) => Promise<EmployeeDetail>;
+  createEmployee: (body: EmployeeWrite) => Promise<Employee>;
+  patchEmployee: (id: string, body: EmployeeWrite) => Promise<Employee>;
+  archiveEmployee: (id: string) => Promise<Employee>;
+  restoreEmployee: (id: string) => Promise<Employee>;
+
+  workAreas: () => Promise<WorkArea[]>;
+  createWorkArea: (body: WorkAreaWrite) => Promise<WorkArea>;
+  patchWorkArea: (id: string, body: WorkAreaWrite) => Promise<WorkArea>;
+
+  shifts: (query?: { from?: string; to?: string; employeeId?: string }) => Promise<Shift[]>;
+  createShift: (body: ShiftWrite) => Promise<Shift>;
+  patchShift: (id: string, body: ShiftWrite) => Promise<Shift>;
+  deleteShift: (id: string) => Promise<void>;
+
+  templates: () => Promise<ShiftTemplate[]>;
+  createTemplate: (body: TemplateWrite) => Promise<ShiftTemplate>;
+  patchTemplate: (id: string, body: TemplateWrite) => Promise<ShiftTemplate>;
+  deleteTemplate: (id: string) => Promise<void>;
+
+  absences: (query?: { employeeId?: string }) => Promise<Absence[]>;
+  createAbsence: (body: AbsenceWrite) => Promise<Absence>;
+  patchAbsence: (id: string, body: AbsenceWrite) => Promise<Absence>;
+  deleteAbsence: (id: string) => Promise<void>;
+
+  createCoaching: (body: CoachingWrite) => Promise<{ entry: CoachingEntry; followUp: FollowUp | null }>;
+  deleteCoaching: (id: string) => Promise<void>;
+
+  followUps: () => Promise<FollowUp[]>;
+  createFollowUp: (body: FollowUpWrite) => Promise<FollowUp>;
+  patchFollowUp: (id: string, body: FollowUpWrite) => Promise<FollowUp>;
+  completeFollowUp: (id: string) => Promise<{ completed: FollowUp; next: FollowUp | null }>;
+  snoozeFollowUp: (id: string, kind: SnoozeKind) => Promise<FollowUp>;
+  deleteFollowUp: (id: string) => Promise<void>;
+
+  notes: (query?: NoteQuery) => Promise<Note[]>;
+  createNote: (body: NoteWrite) => Promise<Note>;
+  patchNote: (id: string, body: NoteWrite) => Promise<Note>;
+  deleteNote: (id: string) => Promise<void>;
+
+  checklist: (date: string) => Promise<ChecklistDay>;
+  setChecklistItem: (date: string, itemId: string, done: boolean) => Promise<ChecklistDay>;
+  setChecklistEnabled: (id: ChecklistTemplateId, enabled: boolean) => Promise<ChecklistDay>;
 };

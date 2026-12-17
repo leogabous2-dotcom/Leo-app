@@ -1,0 +1,627 @@
+import { ApiError } from "./errors";
+import { pages, request } from "./http";
+import type {
+  Absence, AbsenceWrite, ChecklistState, ChecklistTemplateId, CoachingEntry, CoachingWrite, Employee, EmployeeWrite,
+  FollowUp, FollowUpWrite, LeoApi, Note, NoteQuery, NoteTag, NoteWrite, Shift, ShiftTemplate, ShiftWrite, Task, TaskWrite,
+  TemplateWrite, User, WorkArea, WorkAreaWrite,
+} from "./types";
+import {
+  SEEDED_AREAS, absencesOn, buildCoverage, bumpedOneOnOne, checklistDay, emptyChecklist, followUpsForToday, handoverSummary,
+  isChecklistItem, nextRemindAt, normalizeCaseId, oneOnOneView, reminderDue, shiftCoversDate, snoozeRemindAt, tasksForDate, withEnabled, withTick,
+} from "../lib/service";
+import { addDays, stockholmDateTime, stockholmToday } from "../lib/time";
+
+const OVERLAY_KEY = "leo.cs.overlay.v1";
+
+type ApiEmployee = Omit<Employee, "skills" | "goals" | "workAreaIds" | "lastOneOnOneOn" | "oneOnOneIntervalDays" | "daysSinceLastOneOnOne" | "oneOnOneOverdue">;
+type ApiShift = Omit<Shift, "workAreaId">;
+type ApiNote = Omit<Note, "workAreaId" | "tag"> & { taskId?: string | null };
+
+type AgentExtra = {
+  skills: string;
+  goals: string;
+  workAreaIds: string[];
+  lastOneOnOneOn: string | null;
+  oneOnOneIntervalDays: number;
+};
+
+function blankExtra(): AgentExtra {
+  return { skills: "", goals: "", workAreaIds: [], lastOneOnOneOn: null, oneOnOneIntervalDays: 14 };
+}
+
+type Overlay = {
+  version: 1;
+  workAreas: WorkArea[];
+  absences: Absence[];
+  coaching: CoachingEntry[];
+  followUps: FollowUp[];
+  checklist: ChecklistState;
+  agentExtras: Record<string, AgentExtra>;
+  shiftAreas: Record<string, string | null>;
+  noteExtras: Record<string, { tag: NoteTag | null; workAreaId: string | null }>;
+};
+
+function emptyOverlay(): Overlay {
+  const stamp = new Date().toISOString();
+  return {
+    version: 1,
+    workAreas: SEEDED_AREAS.map((name, sort) => ({ id: crypto.randomUUID(), name, minStaff: 1, archived: false, sort, createdAt: stamp })),
+    absences: [],
+    coaching: [],
+    followUps: [],
+    checklist: emptyChecklist(),
+    agentExtras: {},
+    shiftAreas: {},
+    noteExtras: {},
+  };
+}
+
+function readOverlay(): Overlay {
+  const ls = globalThis.localStorage;
+  if (!ls) return emptyOverlay();
+  const text = ls.getItem(OVERLAY_KEY);
+  if (!text) {
+    const overlay = emptyOverlay();
+    ls.setItem(OVERLAY_KEY, JSON.stringify(overlay));
+    return overlay;
+  }
+  try {
+    const raw = JSON.parse(text) as Overlay;
+    if (!raw || raw.version !== 1 || !Array.isArray(raw.workAreas)) return emptyOverlay();
+    raw.checklist = raw.checklist?.enabled ? raw.checklist : emptyChecklist();
+    raw.agentExtras ??= {};
+    raw.shiftAreas ??= {};
+    raw.noteExtras ??= {};
+    raw.absences ??= [];
+    raw.coaching ??= [];
+    raw.followUps ??= [];
+    return raw;
+  } catch {
+    return emptyOverlay();
+  }
+}
+
+function writeOverlay(overlay: Overlay) {
+  globalThis.localStorage?.setItem(OVERLAY_KEY, JSON.stringify(overlay));
+}
+
+function invalid(message: string, fields?: Record<string, string>): never {
+  throw new ApiError(message, 422, "validation_error", fields);
+}
+
+function missing(what: string): never {
+  throw new ApiError(`${what} hittades inte`, 404, "not_found");
+}
+
+function mergeEmployee(raw: ApiEmployee, overlay: Overlay, today = stockholmToday()): Employee {
+  const extra = overlay.agentExtras[raw.id] ?? blankExtra();
+  return {
+    ...raw,
+    skills: extra.skills ?? "",
+    goals: extra.goals ?? "",
+    workAreaIds: extra.workAreaIds ?? [],
+    ...oneOnOneView(extra.lastOneOnOneOn ?? null, extra.oneOnOneIntervalDays ?? 14, today),
+  };
+}
+
+function bumpExtra(overlay: Overlay, employeeId: string | null | undefined) {
+  if (!employeeId) return;
+  const base = overlay.agentExtras[employeeId] ?? blankExtra();
+  base.lastOneOnOneOn = bumpedOneOnOne(base.lastOneOnOneOn, stockholmToday());
+  overlay.agentExtras[employeeId] = base;
+}
+
+function mergeShift(raw: ApiShift, overlay: Overlay): Shift {
+  return { ...raw, workAreaId: overlay.shiftAreas[raw.id] ?? null, note: raw.note ?? null };
+}
+
+function mergeNote(raw: ApiNote, overlay: Overlay): Note {
+  const extra = overlay.noteExtras[raw.id] ?? { tag: null, workAreaId: null };
+  return {
+    id: raw.id,
+    employeeId: raw.employeeId,
+    workAreaId: extra.workAreaId,
+    tag: extra.tag,
+    title: raw.title,
+    body: raw.body,
+    pinned: raw.pinned,
+    createdAt: raw.createdAt,
+    updatedAt: raw.updatedAt,
+  };
+}
+
+function taskIn(raw: Task): Task {
+  return { ...raw, allDay: raw.allDay === true, description: raw.description ?? null, assigneeId: raw.assigneeId ?? null };
+}
+
+function apiEmployeeBody(body: EmployeeWrite): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (body.name !== undefined) out.name = body.name;
+  if (body.roleTitle !== undefined) out.roleTitle = body.roleTitle;
+  if (body.phone !== undefined) out.phone = body.phone;
+  if (body.email !== undefined) out.email = body.email;
+  if (body.startedOn !== undefined) out.startedOn = body.startedOn;
+  return out;
+}
+
+function saveExtra(overlay: Overlay, id: string, body: EmployeeWrite, previous?: AgentExtra) {
+  if (body.skills === undefined && body.goals === undefined && body.workAreaIds === undefined && previous) return;
+  const base = previous ?? overlay.agentExtras[id] ?? blankExtra();
+  overlay.agentExtras[id] = {
+    skills: body.skills !== undefined ? body.skills.trim() : base.skills,
+    goals: body.goals !== undefined ? body.goals.trim() : base.goals,
+    workAreaIds: body.workAreaIds !== undefined ? body.workAreaIds : base.workAreaIds,
+    lastOneOnOneOn: base.lastOneOnOneOn ?? null,
+    oneOnOneIntervalDays: base.oneOnOneIntervalDays ?? 14,
+  };
+}
+
+function requireArea(overlay: Overlay, areaId: string | null | undefined) {
+  if (!areaId) return;
+  if (!overlay.workAreas.some((area) => area.id === areaId)) invalid("Okänt arbetsområde", { workAreaId: "Arbetsområdet hittades inte" });
+}
+
+function noteMatches(note: Note, query?: NoteQuery): boolean {
+  if (!query) return true;
+  if (query.employeeId && note.employeeId !== query.employeeId) return false;
+  if (query.workAreaId && note.workAreaId !== query.workAreaId) return false;
+  if (query.tag && note.tag !== query.tag) return false;
+  if (query.q) {
+    const hay = `${note.title ?? ""} ${note.body}`.toLocaleLowerCase("sv");
+    if (!hay.includes(query.q.trim().toLocaleLowerCase("sv"))) return false;
+  }
+  return true;
+}
+
+export function createRemoteApi(): LeoApi {
+  let chain: Promise<unknown> = Promise.resolve();
+  function exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const run = chain.then(fn);
+    chain = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  return {
+    me: () => request<{ user: User }>("/api/v1/auth/me"),
+    login: (email, password) => request<{ user: User }>("/api/v1/auth/login", {
+      method: "POST", body: JSON.stringify({ email, password }),
+    }),
+    logout: () => request<void>("/api/v1/auth/logout", { method: "POST" }),
+    logoutAll: () => request<void>("/api/v1/auth/logout-all", { method: "POST" }),
+
+    today: (date) => exclusive(async () => {
+      const day = date ?? stockholmToday();
+      const overlay = readOverlay();
+      const [employees, tasks, shifts] = await Promise.all([
+        pages<ApiEmployee>("/api/v1/employees").then((rows) => rows.map((row) => mergeEmployee(row, overlay, day))),
+        pages<Task>("/api/v1/tasks").then((rows) => rows.map(taskIn)),
+        pages<ApiShift>("/api/v1/shifts", { from: addDays(day, -1), to: addDays(day, 2) }).then((rows) => rows.map((row) => mergeShift(row, overlay))),
+      ]);
+      const grouped = tasksForDate(tasks, day);
+      return {
+        date: day,
+        followUps: followUpsForToday(overlay.followUps, day),
+        areas: buildCoverage(overlay.workAreas, shifts, overlay.absences, employees, day),
+        absences: absencesOn(overlay.absences, day),
+        tasksDue: grouped.due,
+        overdueTasks: grouped.overdue,
+        shifts: shifts.filter((shift) => shiftCoversDate(shift, day)),
+      };
+    }),
+
+    handover: (date) => exclusive(async () => {
+      const day = date ?? stockholmToday();
+      const overlay = readOverlay();
+      const [employees, shifts] = await Promise.all([
+        pages<ApiEmployee>("/api/v1/employees").then((rows) => rows.map((row) => mergeEmployee(row, overlay, day))),
+        pages<ApiShift>("/api/v1/shifts", { from: addDays(day, -1), to: addDays(day, 2) }).then((rows) => rows.map((row) => mergeShift(row, overlay))),
+      ]);
+      return handoverSummary({
+        date: day,
+        employees,
+        shifts,
+        workAreas: overlay.workAreas,
+        absences: overlay.absences,
+        followUps: overlay.followUps,
+      });
+    }),
+
+    tasks: () => pages<Task>("/api/v1/tasks").then((rows) => rows.map(taskIn)),
+    createTask: (body: TaskWrite) => request<Task>("/api/v1/tasks", { method: "POST", body: JSON.stringify(body) }).then(taskIn),
+    patchTask: (id, body) => request<Task>(`/api/v1/tasks/${id}`, { method: "PATCH", body: JSON.stringify(body) }).then(taskIn),
+    deleteTask: (id) => request<void>(`/api/v1/tasks/${id}`, { method: "DELETE" }),
+
+    employees: (query) => exclusive(async () => {
+      const overlay = readOverlay();
+      const rows = await pages<ApiEmployee>("/api/v1/employees", query ?? {});
+      return rows.map((row) => mergeEmployee(row, overlay));
+    }),
+    employee: (id) => exclusive(async () => {
+      const overlay = readOverlay();
+      const raw = await request<ApiEmployee & { upcomingShifts: ApiShift[]; openTasks: Task[]; latestNotes: ApiNote[] }>(`/api/v1/employees/${id}`);
+      const employee = mergeEmployee(raw, overlay);
+      return {
+        ...employee,
+        upcomingShifts: (raw.upcomingShifts ?? []).map((shift) => mergeShift(shift, overlay)),
+        openTasks: (raw.openTasks ?? []).map(taskIn),
+        latestNotes: (raw.latestNotes ?? []).map((note) => mergeNote(note, overlay)),
+        coaching: overlay.coaching.filter((row) => row.employeeId === id).sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)),
+        absences: overlay.absences.filter((row) => row.employeeId === id).sort((a, b) => b.startsOn.localeCompare(a.startsOn)),
+        openFollowUps: overlay.followUps.filter((row) => row.employeeId === id && !row.done).sort((a, b) => a.remindAt.localeCompare(b.remindAt)),
+      };
+    }),
+    createEmployee: (body) => exclusive(async () => {
+      const overlay = readOverlay();
+      for (const areaId of body.workAreaIds ?? []) requireArea(overlay, areaId);
+      const created = await request<ApiEmployee>("/api/v1/employees", { method: "POST", body: JSON.stringify(apiEmployeeBody(body)) });
+      saveExtra(overlay, created.id, body);
+      writeOverlay(overlay);
+      return mergeEmployee(created, overlay);
+    }),
+    patchEmployee: (id, body) => exclusive(async () => {
+      const overlay = readOverlay();
+      if (body.workAreaIds) for (const areaId of body.workAreaIds) requireArea(overlay, areaId);
+      const apiBody = apiEmployeeBody(body);
+      const updated = Object.keys(apiBody).length
+        ? await request<ApiEmployee>(`/api/v1/employees/${id}`, { method: "PATCH", body: JSON.stringify(apiBody) })
+        : await request<ApiEmployee>(`/api/v1/employees/${id}`);
+      saveExtra(overlay, id, body);
+      writeOverlay(overlay);
+      return mergeEmployee(updated, overlay);
+    }),
+    archiveEmployee: (id) => exclusive(async () => {
+      const overlay = readOverlay();
+      const updated = await request<ApiEmployee>(`/api/v1/employees/${id}/archive`, { method: "POST" });
+      return mergeEmployee(updated, overlay);
+    }),
+    restoreEmployee: (id) => exclusive(async () => {
+      const overlay = readOverlay();
+      const updated = await request<ApiEmployee>(`/api/v1/employees/${id}/restore`, { method: "POST" });
+      return mergeEmployee(updated, overlay);
+    }),
+
+    workAreas: () => exclusive(async () => readOverlay().workAreas.slice().sort((a, b) => Number(a.archived) - Number(b.archived) || a.sort - b.sort)),
+    createWorkArea: (body: WorkAreaWrite) => exclusive(async () => {
+      const name = body.name?.trim() ?? "";
+      if (!name) invalid("Skriv ett namn", { name: "Obligatoriskt" });
+      if (body.minStaff != null && (!Number.isInteger(body.minStaff) || body.minStaff < 0 || body.minStaff > 99)) {
+        invalid("Minsta bemanning måste vara ett heltal från 0 till 99", { minStaff: "Ogiltigt tal" });
+      }
+      const overlay = readOverlay();
+      const area: WorkArea = {
+        id: crypto.randomUUID(),
+        name,
+        minStaff: body.minStaff ?? 1,
+        archived: false,
+        sort: overlay.workAreas.reduce((max, row) => Math.max(max, row.sort), -1) + 1,
+        createdAt: new Date().toISOString(),
+      };
+      overlay.workAreas.push(area);
+      writeOverlay(overlay);
+      return area;
+    }),
+    patchWorkArea: (id, body) => exclusive(async () => {
+      const overlay = readOverlay();
+      const area = overlay.workAreas.find((row) => row.id === id);
+      if (!area) missing("Arbetsområdet");
+      if (body.name !== undefined) {
+        const name = body.name.trim();
+        if (!name) invalid("Skriv ett namn", { name: "Obligatoriskt" });
+        area.name = name;
+      }
+      if (body.minStaff !== undefined) {
+        if (!Number.isInteger(body.minStaff) || body.minStaff < 0 || body.minStaff > 99) invalid("Minsta bemanning måste vara ett heltal från 0 till 99", { minStaff: "Ogiltigt tal" });
+        area.minStaff = body.minStaff;
+      }
+      if (body.archived !== undefined) area.archived = body.archived;
+      writeOverlay(overlay);
+      return area;
+    }),
+
+    shifts: (query) => exclusive(async () => {
+      const overlay = readOverlay();
+      const rows = await pages<ApiShift>("/api/v1/shifts", query ?? {});
+      return rows.map((row) => mergeShift(row, overlay));
+    }),
+    createShift: (body: ShiftWrite) => exclusive(async () => {
+      const overlay = readOverlay();
+      requireArea(overlay, body.workAreaId);
+      const raw = await request<ApiShift>("/api/v1/shifts", {
+        method: "POST",
+        body: JSON.stringify({ employeeId: body.employeeId, startsAt: body.startsAt, endsAt: body.endsAt, note: body.note ?? null }),
+      });
+      if (body.workAreaId !== undefined) overlay.shiftAreas[raw.id] = body.workAreaId;
+      writeOverlay(overlay);
+      return mergeShift(raw, overlay);
+    }),
+    patchShift: (id, body) => exclusive(async () => {
+      const overlay = readOverlay();
+      requireArea(overlay, body.workAreaId);
+      const apiBody: Record<string, unknown> = {};
+      if (body.employeeId !== undefined) apiBody.employeeId = body.employeeId;
+      if (body.startsAt !== undefined) apiBody.startsAt = body.startsAt;
+      if (body.endsAt !== undefined) apiBody.endsAt = body.endsAt;
+      if (body.note !== undefined) apiBody.note = body.note;
+      const raw = Object.keys(apiBody).length
+        ? await request<ApiShift>(`/api/v1/shifts/${id}`, { method: "PATCH", body: JSON.stringify(apiBody) })
+        : await request<ApiShift>(`/api/v1/shifts/${id}`);
+      if (body.workAreaId !== undefined) overlay.shiftAreas[id] = body.workAreaId;
+      writeOverlay(overlay);
+      return mergeShift(raw, overlay);
+    }),
+    deleteShift: (id) => exclusive(async () => {
+      await request<void>(`/api/v1/shifts/${id}`, { method: "DELETE" });
+      const overlay = readOverlay();
+      delete overlay.shiftAreas[id];
+      writeOverlay(overlay);
+    }),
+
+    templates: () => pages<ShiftTemplate>("/api/v1/shift-templates"),
+    createTemplate: (body: TemplateWrite) => request<ShiftTemplate>("/api/v1/shift-templates", { method: "POST", body: JSON.stringify(body) }),
+    patchTemplate: (id, body) => request<ShiftTemplate>(`/api/v1/shift-templates/${id}`, { method: "PATCH", body: JSON.stringify(body) }),
+    deleteTemplate: (id) => request<void>(`/api/v1/shift-templates/${id}`, { method: "DELETE" }),
+
+    absences: (query) => exclusive(async () => readOverlay().absences
+      .filter((row) => !query?.employeeId || row.employeeId === query.employeeId)
+      .sort((a, b) => b.startsOn.localeCompare(a.startsOn))),
+    createAbsence: (body: AbsenceWrite) => exclusive(async () => {
+      if (!body.employeeId || !body.kind || !body.startsOn || !body.endsOn) invalid("Fyll i frånvaron");
+      if (body.endsOn < body.startsOn) invalid("Slutdatum kan inte vara före startdatum", { endsOn: "Slutdatum kan inte vara före startdatum" });
+      const overlay = readOverlay();
+      const row: Absence = {
+        id: crypto.randomUUID(),
+        employeeId: body.employeeId,
+        kind: body.kind,
+        startsOn: body.startsOn,
+        endsOn: body.endsOn,
+        note: body.note?.trim() || null,
+        createdAt: new Date().toISOString(),
+      };
+      overlay.absences.push(row);
+      writeOverlay(overlay);
+      return row;
+    }),
+    patchAbsence: (id, body) => exclusive(async () => {
+      const overlay = readOverlay();
+      const row = overlay.absences.find((item) => item.id === id);
+      if (!row) missing("Frånvaron");
+      if (body.employeeId) row.employeeId = body.employeeId;
+      if (body.kind) row.kind = body.kind;
+      if (body.startsOn) row.startsOn = body.startsOn;
+      if (body.endsOn) row.endsOn = body.endsOn;
+      if (row.endsOn < row.startsOn) invalid("Slutdatum kan inte vara före startdatum", { endsOn: "Slutdatum kan inte vara före startdatum" });
+      if (body.note !== undefined) row.note = body.note?.trim() || null;
+      writeOverlay(overlay);
+      return row;
+    }),
+    deleteAbsence: (id) => exclusive(async () => {
+      const overlay = readOverlay();
+      const before = overlay.absences.length;
+      overlay.absences = overlay.absences.filter((row) => row.id !== id);
+      if (overlay.absences.length === before) missing("Frånvaron");
+      writeOverlay(overlay);
+    }),
+
+    createCoaching: (body: CoachingWrite) => exclusive(async () => {
+      const text = body.body.trim();
+      if (!text) invalid("Skriv en anteckning", { body: "Obligatoriskt" });
+      const overlay = readOverlay();
+      const stamp = new Date().toISOString();
+      const entry: CoachingEntry = {
+        id: crypto.randomUUID(),
+        employeeId: body.employeeId,
+        kind: body.kind,
+        body: text,
+        occurredAt: body.occurredAt ?? stamp,
+        createdAt: stamp,
+      };
+      overlay.coaching.push(entry);
+      if (body.kind === "one_on_one") bumpExtra(overlay, body.employeeId);
+      let followUp: FollowUp | null = null;
+      if (body.remindEveryWeeks === 2 || body.remindEveryWeeks === 4) {
+        const employees = await pages<ApiEmployee>("/api/v1/employees");
+        const name = employees.find((row) => row.id === body.employeeId)?.name ?? "agent";
+        followUp = {
+          id: crypto.randomUUID(),
+          title: `1:1 med ${name}`,
+          remindAt: reminderDue(body.remindEveryWeeks),
+          allDay: false,
+          employeeId: body.employeeId,
+          workAreaId: null,
+          repeat: body.remindEveryWeeks === 2 ? "biweekly" : "every4weeks",
+          tag: "one_on_one",
+          caseId: null,
+          done: false,
+          completedAt: null,
+          createdAt: stamp,
+          updatedAt: stamp,
+        };
+        overlay.followUps.push(followUp);
+      }
+      writeOverlay(overlay);
+      return { entry, followUp };
+    }),
+    deleteCoaching: (id) => exclusive(async () => {
+      const overlay = readOverlay();
+      const before = overlay.coaching.length;
+      overlay.coaching = overlay.coaching.filter((row) => row.id !== id);
+      if (overlay.coaching.length === before) missing("Anteckningen");
+      writeOverlay(overlay);
+    }),
+
+    followUps: () => exclusive(async () => readOverlay().followUps.slice().sort((a, b) => a.remindAt.localeCompare(b.remindAt))),
+    createFollowUp: (body: FollowUpWrite) => exclusive(async () => {
+      const title = body.title?.trim() ?? "";
+      if (!title) invalid("Skriv en titel", { title: "Obligatoriskt" });
+      const overlay = readOverlay();
+      requireArea(overlay, body.workAreaId);
+      const stamp = new Date().toISOString();
+      const raw = body.remindAt ?? stockholmToday();
+      const allDay = body.allDay ?? raw.length === 10;
+      const remindAt = raw.length === 10 ? stockholmDateTime(raw, "00:00").toISOString() : new Date(raw).toISOString();
+      const row: FollowUp = {
+        id: crypto.randomUUID(),
+        title,
+        remindAt,
+        allDay,
+        employeeId: body.employeeId ?? null,
+        workAreaId: body.workAreaId ?? null,
+        repeat: body.repeat ?? "none",
+        tag: body.tag ?? null,
+        caseId: normalizeCaseId(body.caseId),
+        done: false,
+        completedAt: null,
+        createdAt: stamp,
+        updatedAt: stamp,
+      };
+      overlay.followUps.push(row);
+      writeOverlay(overlay);
+      return row;
+    }),
+    patchFollowUp: (id, body) => exclusive(async () => {
+      const overlay = readOverlay();
+      const row = overlay.followUps.find((item) => item.id === id);
+      if (!row) missing("Uppföljningen");
+      const wasDone = row.done;
+      if (body.title !== undefined) row.title = body.title.trim();
+      if (body.employeeId !== undefined) row.employeeId = body.employeeId;
+      if (body.workAreaId !== undefined) {
+        requireArea(overlay, body.workAreaId);
+        row.workAreaId = body.workAreaId;
+      }
+      if (body.repeat !== undefined) row.repeat = body.repeat;
+      if (body.tag !== undefined) row.tag = body.tag;
+      if (body.caseId !== undefined) row.caseId = normalizeCaseId(body.caseId);
+      if (body.remindAt) row.remindAt = body.remindAt.length === 10 ? stockholmDateTime(body.remindAt, "00:00").toISOString() : new Date(body.remindAt).toISOString();
+      if (body.allDay !== undefined) row.allDay = body.allDay;
+      if (body.done === true && !wasDone) {
+        row.done = true;
+        row.completedAt = new Date().toISOString();
+        if (row.tag === "one_on_one") bumpExtra(overlay, row.employeeId);
+        const upcoming = nextRemindAt(row);
+        if (upcoming) {
+          overlay.followUps.push({
+            ...row,
+            id: crypto.randomUUID(),
+            remindAt: upcoming.remindAt,
+            allDay: upcoming.allDay,
+            done: false,
+            completedAt: null,
+            createdAt: row.completedAt,
+            updatedAt: row.completedAt,
+          });
+        }
+      } else if (body.done === false) {
+        row.done = false;
+        row.completedAt = null;
+      }
+      row.updatedAt = new Date().toISOString();
+      writeOverlay(overlay);
+      return row;
+    }),
+    completeFollowUp: (id) => exclusive(async () => {
+      const overlay = readOverlay();
+      const row = overlay.followUps.find((item) => item.id === id);
+      if (!row) missing("Uppföljningen");
+      if (row.done) return { completed: row, next: null };
+      const stamp = new Date().toISOString();
+      row.done = true;
+      row.completedAt = stamp;
+      row.updatedAt = stamp;
+      if (row.tag === "one_on_one") bumpExtra(overlay, row.employeeId);
+      const upcoming = nextRemindAt(row);
+      let next: FollowUp | null = null;
+      if (upcoming) {
+        next = { ...row, id: crypto.randomUUID(), remindAt: upcoming.remindAt, allDay: upcoming.allDay, done: false, completedAt: null, createdAt: stamp, updatedAt: stamp };
+        overlay.followUps.push(next);
+      }
+      writeOverlay(overlay);
+      return { completed: row, next };
+    }),
+    snoozeFollowUp: (id, kind) => exclusive(async () => {
+      const overlay = readOverlay();
+      const row = overlay.followUps.find((item) => item.id === id);
+      if (!row) missing("Uppföljningen");
+      const next = snoozeRemindAt(kind);
+      row.remindAt = next.remindAt;
+      row.allDay = false;
+      row.done = false;
+      row.completedAt = null;
+      row.updatedAt = new Date().toISOString();
+      writeOverlay(overlay);
+      return row;
+    }),
+    deleteFollowUp: (id) => exclusive(async () => {
+      const overlay = readOverlay();
+      const before = overlay.followUps.length;
+      overlay.followUps = overlay.followUps.filter((row) => row.id !== id);
+      if (overlay.followUps.length === before) missing("Uppföljningen");
+      writeOverlay(overlay);
+    }),
+
+    notes: (query) => exclusive(async () => {
+      const overlay = readOverlay();
+      const rows = (await pages<ApiNote>("/api/v1/notes")).map((row) => mergeNote(row, overlay));
+      return rows.filter((note) => noteMatches(note, query)).sort((a, b) => Number(b.pinned) - Number(a.pinned) || b.updatedAt.localeCompare(a.updatedAt));
+    }),
+    createNote: (body: NoteWrite) => exclusive(async () => {
+      const text = body.body?.trim() ?? "";
+      if (!text) invalid("Skriv en anteckning", { body: "Obligatoriskt" });
+      const overlay = readOverlay();
+      requireArea(overlay, body.workAreaId);
+      const raw = await request<ApiNote>("/api/v1/notes", {
+        method: "POST",
+        body: JSON.stringify({
+          body: text,
+          title: body.title ?? null,
+          employeeId: body.employeeId ?? null,
+          pinned: body.pinned === true,
+        }),
+      });
+      overlay.noteExtras[raw.id] = { tag: body.tag ?? null, workAreaId: body.workAreaId ?? null };
+      if (body.tag === "one_on_one") bumpExtra(overlay, body.employeeId ?? null);
+      writeOverlay(overlay);
+      return mergeNote(raw, overlay);
+    }),
+    patchNote: (id, body) => exclusive(async () => {
+      const overlay = readOverlay();
+      requireArea(overlay, body.workAreaId);
+      const apiBody: Record<string, unknown> = {};
+      if (body.body !== undefined) apiBody.body = body.body;
+      if (body.title !== undefined) apiBody.title = body.title;
+      if (body.employeeId !== undefined) apiBody.employeeId = body.employeeId;
+      if (body.pinned !== undefined) apiBody.pinned = body.pinned;
+      const raw = Object.keys(apiBody).length
+        ? await request<ApiNote>(`/api/v1/notes/${id}`, { method: "PATCH", body: JSON.stringify(apiBody) })
+        : await request<ApiNote>(`/api/v1/notes/${id}`);
+      const prev = overlay.noteExtras[id] ?? { tag: null, workAreaId: null };
+      overlay.noteExtras[id] = {
+        tag: body.tag !== undefined ? body.tag : prev.tag,
+        workAreaId: body.workAreaId !== undefined ? body.workAreaId : prev.workAreaId,
+      };
+      writeOverlay(overlay);
+      return mergeNote(raw, overlay);
+    }),
+    deleteNote: (id) => exclusive(async () => {
+      await request<void>(`/api/v1/notes/${id}`, { method: "DELETE" });
+      const overlay = readOverlay();
+      delete overlay.noteExtras[id];
+      writeOverlay(overlay);
+    }),
+
+    checklist: (date) => exclusive(async () => checklistDay(readOverlay().checklist, date)),
+    setChecklistItem: (date, itemId, done) => exclusive(async () => {
+      if (!isChecklistItem(itemId)) invalid("Okänd punkt", { itemId: "Okänd punkt" });
+      const overlay = readOverlay();
+      overlay.checklist = withTick(overlay.checklist, date, itemId, done);
+      writeOverlay(overlay);
+      return checklistDay(overlay.checklist, date);
+    }),
+    setChecklistEnabled: (id: ChecklistTemplateId, enabled) => exclusive(async () => {
+      const overlay = readOverlay();
+      overlay.checklist = withEnabled(overlay.checklist, id, enabled);
+      writeOverlay(overlay);
+      return checklistDay(overlay.checklist, stockholmToday());
+    }),
+  };
+}
