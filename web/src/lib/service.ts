@@ -1,7 +1,8 @@
 import type {
   Absence, AreaCoverage, ChecklistDay, ChecklistState, ChecklistTemplateId, Employee, FollowUp, FollowUpRepeat,
-  Shift, Task, WorkArea,
+  Incident, Shift, Task, WorkArea,
 } from "../api/types";
+import { handoverIncidentLines } from "./incidents";
 import { compareTasks } from "./tasks";
 import { addDays, formatDay, formatHm, localDate, stockholmDateTime, stockholmToday } from "./time";
 
@@ -199,15 +200,21 @@ export function isFollowUpOverdue(item: Pick<FollowUp, "remindAt" | "allDay" | "
   return new Date(item.remindAt).getTime() < now.getTime();
 }
 
+export function isVipFollowUp(item: Pick<FollowUp, "vip" | "done">): boolean {
+  return item.vip === true && !item.done;
+}
+
 export function followUpsForToday(rows: FollowUp[], date: string, now = new Date()): FollowUp[] {
   return rows
-    .filter((row) => !row.done && localDate(new Date(row.remindAt)) <= date)
+    .filter((row) => !row.done && (row.vip === true || localDate(new Date(row.remindAt)) <= date))
     .sort((a, b) => compareFollowUps(a, b, date, now));
 }
 
 export function compareFollowUps(a: FollowUp, b: FollowUp, today: string, now = new Date()): number {
   const done = Number(a.done) - Number(b.done);
   if (done) return done;
+  const vip = Number(!isVipFollowUp(a)) - Number(!isVipFollowUp(b));
+  if (vip) return vip;
   const over = Number(!isFollowUpOverdue(a, today, now)) - Number(!isFollowUpOverdue(b, today, now));
   if (over) return over;
   const at = new Date(a.remindAt).getTime() - new Date(b.remindAt).getTime();
@@ -291,9 +298,33 @@ export function handoverSummary(input: {
   workAreas: WorkArea[];
   absences: Absence[];
   followUps: FollowUp[];
+  incidents?: Incident[];
 }): string {
   const { date, employees } = input;
   const lines: string[] = [`Skiftöverlämning · ${formatDay(date)}`, ""];
+
+  const incidentLines = handoverIncidentLines(input.incidents ?? [], input.workAreas, date);
+  if (incidentLines.length) {
+    lines.push(...incidentLines, "");
+  }
+
+  const vips = input.followUps
+    .filter((row) => isVipFollowUp(row))
+    .sort((a, b) => a.remindAt.localeCompare(b.remindAt) || a.title.localeCompare(b.title, "sv"));
+  if (vips.length) {
+    lines.push("VIP-ärenden");
+    for (const row of vips) {
+      const bits = [row.title];
+      if (row.caseId) bits.push(caseChip(row.caseId));
+      const area = areaName(input.workAreas, row.workAreaId);
+      const who = personName(employees, row.employeeId);
+      if (area) bits.push(area);
+      if (who) bits.push(who);
+      bits.push(formatDay(row.remindAt));
+      lines.push(`- ${bits.join(" · ")}`);
+    }
+    lines.push("");
+  }
 
   lines.push("Underbemannat");
   const under = buildCoverage(input.workAreas, input.shifts, input.absences, employees, date)

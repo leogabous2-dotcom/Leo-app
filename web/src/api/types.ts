@@ -8,6 +8,18 @@ export type User = {
   createdAt: string;
 };
 
+export type SkillLevelValue = "certified" | "training";
+
+export type SkillLevel = {
+  workAreaId: string;
+  level: SkillLevelValue;
+};
+
+export type LanguageLevel = {
+  language: string;
+  level: SkillLevelValue;
+};
+
 export type Employee = {
   id: string;
   name: string;
@@ -23,6 +35,8 @@ export type Employee = {
   skills: string;
   goals: string;
   workAreaIds: string[];
+  skillLevels?: SkillLevel[];
+  languageLevels?: LanguageLevel[];
   /** Stockholm date YYYY-MM-DD, or null when Leo has never logged a 1:1. */
   lastOneOnOneOn: string | null;
   /** Calendar-day threshold. Default 14. */
@@ -102,6 +116,7 @@ export type FollowUp = {
   repeat: FollowUpRepeat;
   tag: FollowUpTag | null;
   caseId: string | null;
+  vip?: boolean;
   done: boolean;
   completedAt: string | null;
   createdAt: string;
@@ -314,6 +329,8 @@ export type EmployeeWrite = {
   skills?: string;
   goals?: string;
   workAreaIds?: string[];
+  skillLevels?: SkillLevel[];
+  languageLevels?: LanguageLevel[];
   hideOnboardingWhenDone?: boolean;
 };
 
@@ -363,6 +380,7 @@ export type FollowUpWrite = {
   repeat?: FollowUpRepeat;
   tag?: FollowUpTag | null;
   caseId?: string | null;
+  vip?: boolean;
   done?: boolean;
 };
 
@@ -373,6 +391,50 @@ export type NoteWrite = {
   workAreaId?: string | null;
   tag?: NoteTag | null;
   pinned?: boolean;
+};
+
+export type Incident = {
+  id: string;
+  title: string;
+  startedAt: string;
+  resolvedAt: string | null;
+  workAreaIds: string[];
+  workaround: string;
+  ticketId?: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type IncidentWrite = {
+  title?: string;
+  startedAt?: string;
+  resolvedAt?: string | null;
+  workAreaIds?: string[];
+  workaround?: string;
+  ticketId?: string | null;
+};
+
+export type BreakKind = "break" | "lunch";
+
+export type BreakSlot = {
+  id: string;
+  employeeId: string;
+  date: string;
+  kind: BreakKind;
+  startsAt: string;
+  endsAt: string;
+  workAreaId?: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type BreakWrite = {
+  employeeId?: string;
+  date?: string;
+  kind?: BreakKind;
+  startsAt?: string;
+  endsAt?: string;
+  workAreaId?: string | null;
 };
 
 export type ResponseTemplate = {
@@ -486,4 +548,14 @@ export type LeoApi = {
 
   onboardingTemplate: () => Promise<OnboardingTemplateItem[]>;
   saveOnboardingTemplate: (items: OnboardingTemplateItem[]) => Promise<OnboardingTemplateItem[]>;
+
+  incidents: () => Promise<Incident[]>;
+  createIncident: (body: IncidentWrite) => Promise<Incident>;
+  patchIncident: (id: string, body: IncidentWrite) => Promise<Incident>;
+  deleteIncident: (id: string) => Promise<void>;
+
+  breaks: (query?: { date?: string; employeeId?: string }) => Promise<BreakSlot[]>;
+  createBreak: (body: BreakWrite) => Promise<BreakSlot>;
+  patchBreak: (id: string, body: BreakWrite) => Promise<BreakSlot>;
+  deleteBreak: (id: string) => Promise<void>;
 };

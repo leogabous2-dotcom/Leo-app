@@ -15,6 +15,7 @@ import { onboardingProgress } from "../lib/onboarding";
 import { initials } from "../lib/text";
 import { addDays, compactClock, dayOfMonth, formatDay, formatHm, formatWeekRange, isoWeek, localDate, mondayOf, spansNextDay, stockholmToday, weekdayShort } from "../lib/time";
 import { svCount, t } from "../strings";
+import { EmployeeSkills, SkillMatrix } from "./Drop3Screens";
 import { absenceLabel, coachLabel, sessionKindLabel } from "./forms";
 
 function Sparkline({ values, label }: { values: number[]; label: string }) {
@@ -117,9 +118,9 @@ export function TeamScreen() {
                   <button type="button" className="icon-btn" aria-label={t("area.add")} onClick={() => openSheet({ kind: "area" })}><Icon name="plus" /></button>
                 ) : view === "absences" ? (
                   <button type="button" className="icon-btn" aria-label={t("absence.add")} onClick={() => openSheet({ kind: "absence" })}><Icon name="plus" /></button>
-                ) : (
+                ) : view === "week" ? (
                   <button type="button" className="icon-btn" aria-label={t("week.addShift")} onClick={() => openSheet({ kind: "shift", date: monday === mondayOf(today) ? today : monday })}><Icon name="plus" /></button>
-                )}
+                ) : null}
               </div>
             </header>
             <Segmented
@@ -129,11 +130,16 @@ export function TeamScreen() {
               onChange={setView}
               options={[
                 { value: "agents", label: t("team.segment.agents") },
-                { value: "areas", label: t("team.segment.areas") },
                 { value: "week", label: t("team.segment.week") },
-                { value: "absences", label: t("team.segment.absences") },
+                { value: "skills", label: t("team.segment.skills") },
               ]}
             />
+            {view === "agents" ? (
+              <div className="wrap">
+                <button type="button" className="chip" onClick={() => setView("areas")}>{t("team.areasLink")}</button>
+                <button type="button" className="chip" onClick={() => setView("absences")}>{t("team.absencesLink")}</button>
+              </div>
+            ) : null}
 
             {view === "agents" ? (
               <>
@@ -183,6 +189,8 @@ export function TeamScreen() {
                 )}
               </>
             ) : null}
+
+            {view === "skills" ? <SkillMatrix employees={employees} areas={areas} /> : null}
 
             {view === "areas" ? (
               <div className="list">
@@ -339,6 +347,7 @@ export function EmployeeScreen() {
                 ))}
               </div>
             </section>
+            <EmployeeSkills employee={employee} areas={areas.data ?? []} />
             {employee.skills ? <section><h2 className="section-label">{t("agent.skills")}</h2><p style={{ margin: 0 }}>{employee.skills}</p></section> : null}
             {employee.goals ? <section><h2 className="section-label">{t("agent.goals")}</h2><p style={{ margin: 0 }}>{employee.goals}</p></section> : null}
 

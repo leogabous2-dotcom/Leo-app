@@ -1,10 +1,10 @@
 import { ApiError } from "./errors";
 import { pages, request } from "./http";
 import type {
-  Absence, AbsenceWrite, ChecklistState, ChecklistTemplateId, CoachingEntry, CoachingSession, CoachingSessionKind, CoachingSessionWrite, CoachingWrite,
-  Employee, EmployeeWrite, FollowUp, FollowUpWrite, KpiEntry, KpiEntryWrite, LeoApi, Note, NoteQuery, NoteTag, NoteWrite,
+  Absence, AbsenceWrite, BreakKind, BreakSlot, BreakWrite, ChecklistState, ChecklistTemplateId, CoachingEntry, CoachingSession, CoachingSessionKind, CoachingSessionWrite, CoachingWrite,
+  Employee, EmployeeWrite, FollowUp, FollowUpWrite, Incident, IncidentWrite, KpiEntry, KpiEntryWrite, LanguageLevel, LeoApi, Note, NoteQuery, NoteTag, NoteWrite,
   OnboardingItem, OnboardingItemWrite, OnboardingTemplateItem, ResponseTemplate, ResponseTemplateWrite,
-  Shift, ShiftTemplate, ShiftWrite, Task, TaskWrite, TemplateWrite, User, WorkArea, WorkAreaWrite,
+  Shift, ShiftTemplate, ShiftWrite, SkillLevel, Task, TaskWrite, TemplateWrite, User, WorkArea, WorkAreaWrite,
 } from "./types";
 import { normalizeBirthday, parseBirthday } from "../lib/celebrations";
 import { coachingFollowUpTitle, normalizeRubric } from "../lib/coaching";
@@ -13,11 +13,12 @@ import {
   SEEDED_AREAS, absencesOn, buildCoverage, bumpedOneOnOne, checklistDay, emptyChecklist, followUpsForToday, handoverSummary,
   isChecklistItem, nextRemindAt, normalizeCaseId, oneOnOneView, reminderDue, shiftCoversDate, snoozeRemindAt, tasksForDate, withEnabled, withTick,
 } from "../lib/service";
+import { isSkillLevelValue, migrateLanguagesFromSkills, normalizeLanguageName } from "../lib/skills";
 import { addDays, stockholmDateTime, stockholmToday } from "../lib/time";
 
 const OVERLAY_KEY = "leo.cs.overlay.v1";
 
-type ApiEmployee = Omit<Employee, "skills" | "goals" | "workAreaIds" | "lastOneOnOneOn" | "oneOnOneIntervalDays" | "daysSinceLastOneOnOne" | "oneOnOneOverdue" | "birthday" | "startDate">;
+type ApiEmployee = Omit<Employee, "skills" | "goals" | "workAreaIds" | "skillLevels" | "languageLevels" | "lastOneOnOneOn" | "oneOnOneIntervalDays" | "daysSinceLastOneOnOne" | "oneOnOneOverdue" | "birthday" | "startDate" | "hideOnboardingWhenDone">;
 type ApiShift = Omit<Shift, "workAreaId">;
 type ApiNote = Omit<Note, "workAreaId" | "tag"> & { taskId?: string | null };
 
@@ -30,10 +31,12 @@ type AgentExtra = {
   birthday: string | null;
   startDate: string | null;
   hideOnboardingWhenDone: boolean;
+  skillLevels: SkillLevel[];
+  languageLevels: LanguageLevel[];
 };
 
 function blankExtra(): AgentExtra {
-  return { skills: "", goals: "", workAreaIds: [], lastOneOnOneOn: null, oneOnOneIntervalDays: 14, birthday: null, startDate: null, hideOnboardingWhenDone: false };
+  return { skills: "", goals: "", workAreaIds: [], lastOneOnOneOn: null, oneOnOneIntervalDays: 14, birthday: null, startDate: null, hideOnboardingWhenDone: false, skillLevels: [], languageLevels: [] };
 }
 
 const DEFAULT_RESPONSE_TEMPLATES: { title: string; category: string; body: string }[] = [
@@ -73,6 +76,8 @@ type Overlay = {
   kpiEntries: KpiEntry[];
   onboardingItems: OnboardingItem[];
   onboardingTemplate: OnboardingTemplateItem[];
+  incidents: Incident[];
+  breaks: BreakSlot[];
 };
 
 function emptyOverlay(): Overlay {
@@ -92,6 +97,8 @@ function emptyOverlay(): Overlay {
     kpiEntries: [],
     onboardingItems: [],
     onboardingTemplate: cloneOnboardingTemplate(DEFAULT_ONBOARDING_TEMPLATE),
+    incidents: [],
+    breaks: [],
   };
 }
 
@@ -119,6 +126,9 @@ function readOverlay(): Overlay {
     raw.kpiEntries ??= [];
     raw.onboardingItems ??= [];
     raw.onboardingTemplate ??= cloneOnboardingTemplate(DEFAULT_ONBOARDING_TEMPLATE);
+    raw.incidents ??= [];
+    raw.breaks ??= [];
+    raw.followUps = raw.followUps.map((row) => ({ ...row, vip: row.vip === true }));
     return raw;
   } catch {
     return emptyOverlay();
@@ -148,6 +158,8 @@ function mergeEmployee(raw: ApiEmployee, overlay: Overlay, today = stockholmToda
     startDate: extra.startDate ?? raw.startedOn ?? null,
     startedOn: extra.startDate ?? raw.startedOn ?? null,
     hideOnboardingWhenDone: extra.hideOnboardingWhenDone === true,
+    skillLevels: extra.skillLevels ?? [],
+    languageLevels: extra.languageLevels ?? migrateLanguagesFromSkills(extra.skills ?? "").languageLevels,
     ...oneOnOneView(extra.lastOneOnOneOn ?? null, extra.oneOnOneIntervalDays ?? 14, today),
   };
 }
@@ -194,7 +206,7 @@ function apiEmployeeBody(body: EmployeeWrite): Record<string, unknown> {
 }
 
 function saveExtra(overlay: Overlay, id: string, body: EmployeeWrite, previous?: AgentExtra) {
-  if (body.skills === undefined && body.goals === undefined && body.workAreaIds === undefined && body.birthday === undefined && body.startDate === undefined && body.startedOn === undefined && previous) return;
+  if (body.skills === undefined && body.goals === undefined && body.workAreaIds === undefined && body.skillLevels === undefined && body.languageLevels === undefined && body.birthday === undefined && body.startDate === undefined && body.startedOn === undefined && previous) return;
   const base = previous ?? overlay.agentExtras[id] ?? blankExtra();
   let birthday = base.birthday ?? null;
   if (body.birthday !== undefined) {
@@ -212,6 +224,10 @@ function saveExtra(overlay: Overlay, id: string, body: EmployeeWrite, previous?:
     birthday,
     startDate: startDate || null,
     hideOnboardingWhenDone: body.hideOnboardingWhenDone !== undefined ? body.hideOnboardingWhenDone === true : (base.hideOnboardingWhenDone === true),
+    skillLevels: body.skillLevels !== undefined ? body.skillLevels.filter((row) => isSkillLevelValue(row.level)) : (base.skillLevels ?? []),
+    languageLevels: body.languageLevels !== undefined
+      ? body.languageLevels.filter((row) => isSkillLevelValue(row.level)).map((row) => ({ language: normalizeLanguageName(row.language), level: row.level }))
+      : (base.languageLevels ?? migrateLanguagesFromSkills(body.skills !== undefined ? body.skills.trim() : base.skills).languageLevels),
   };
 }
 
@@ -282,6 +298,7 @@ export function createRemoteApi(): LeoApi {
         workAreas: overlay.workAreas,
         absences: overlay.absences,
         followUps: overlay.followUps,
+        incidents: overlay.incidents,
       });
     }),
 
@@ -532,6 +549,7 @@ export function createRemoteApi(): LeoApi {
         repeat: body.repeat ?? "none",
         tag: body.tag ?? null,
         caseId: normalizeCaseId(body.caseId),
+        vip: body.vip === true,
         done: false,
         completedAt: null,
         createdAt: stamp,
@@ -555,6 +573,7 @@ export function createRemoteApi(): LeoApi {
       if (body.repeat !== undefined) row.repeat = body.repeat;
       if (body.tag !== undefined) row.tag = body.tag;
       if (body.caseId !== undefined) row.caseId = normalizeCaseId(body.caseId);
+      if (body.vip !== undefined) row.vip = body.vip === true;
       if (body.remindAt) row.remindAt = body.remindAt.length === 10 ? stockholmDateTime(body.remindAt, "00:00").toISOString() : new Date(body.remindAt).toISOString();
       if (body.allDay !== undefined) row.allDay = body.allDay;
       if (body.done === true && !wasDone) {
@@ -886,6 +905,103 @@ export function createRemoteApi(): LeoApi {
       })));
       writeOverlay(overlay);
       return cloneOnboardingTemplate(overlay.onboardingTemplate);
+    }),
+
+    incidents: () => exclusive(async () => readOverlay().incidents.slice().sort((a, b) => b.startedAt.localeCompare(a.startedAt))),
+    createIncident: (body: IncidentWrite) => exclusive(async () => {
+      const overlay = readOverlay();
+      const title = body.title?.trim() ?? "";
+      if (!title) invalid("Skriv en titel", { title: "Obligatoriskt" });
+      for (const areaId of body.workAreaIds ?? []) requireArea(overlay, areaId);
+      const stamp = new Date().toISOString();
+      const row: Incident = {
+        id: crypto.randomUUID(),
+        title,
+        startedAt: body.startedAt ?? stamp,
+        resolvedAt: body.resolvedAt ?? null,
+        workAreaIds: body.workAreaIds ?? [],
+        workaround: body.workaround?.trim() ?? "",
+        ticketId: normalizeCaseId(body.ticketId),
+        createdAt: stamp,
+        updatedAt: stamp,
+      };
+      overlay.incidents.push(row);
+      writeOverlay(overlay);
+      return row;
+    }),
+    patchIncident: (id, body) => exclusive(async () => {
+      const overlay = readOverlay();
+      const row = overlay.incidents.find((item) => item.id === id);
+      if (!row) missing("Driftstörningen");
+      if (body.title !== undefined) row.title = body.title.trim();
+      if (body.startedAt !== undefined) row.startedAt = body.startedAt;
+      if (body.resolvedAt !== undefined) row.resolvedAt = body.resolvedAt;
+      if (body.workAreaIds !== undefined) {
+        for (const areaId of body.workAreaIds) requireArea(overlay, areaId);
+        row.workAreaIds = body.workAreaIds;
+      }
+      if (body.workaround !== undefined) row.workaround = body.workaround.trim();
+      if (body.ticketId !== undefined) row.ticketId = normalizeCaseId(body.ticketId);
+      row.updatedAt = new Date().toISOString();
+      writeOverlay(overlay);
+      return row;
+    }),
+    deleteIncident: (id) => exclusive(async () => {
+      const overlay = readOverlay();
+      const before = overlay.incidents.length;
+      overlay.incidents = overlay.incidents.filter((row) => row.id !== id);
+      if (overlay.incidents.length === before) missing("Driftstörningen");
+      writeOverlay(overlay);
+    }),
+
+    breaks: (query) => exclusive(async () => readOverlay().breaks
+      .filter((row) => (!query?.date || row.date === query.date) && (!query?.employeeId || row.employeeId === query.employeeId))
+      .sort((a, b) => a.startsAt.localeCompare(b.startsAt))),
+    createBreak: (body: BreakWrite) => exclusive(async () => {
+      const overlay = readOverlay();
+      if (!body.employeeId) invalid("Välj en agent", { employeeId: "Obligatoriskt" });
+      if (body.kind !== "break" && body.kind !== "lunch") invalid("Välj rast eller lunch", { kind: "Obligatoriskt" });
+      if (!body.startsAt || !body.endsAt) invalid("Ange start och slut", { startsAt: "Obligatoriskt" });
+      requireArea(overlay, body.workAreaId);
+      const stamp = new Date().toISOString();
+      const row: BreakSlot = {
+        id: crypto.randomUUID(),
+        employeeId: body.employeeId,
+        date: body.date ?? stockholmToday(),
+        kind: body.kind as BreakKind,
+        startsAt: body.startsAt.slice(0, 5),
+        endsAt: body.endsAt.slice(0, 5),
+        workAreaId: body.workAreaId ?? null,
+        createdAt: stamp,
+        updatedAt: stamp,
+      };
+      overlay.breaks.push(row);
+      writeOverlay(overlay);
+      return row;
+    }),
+    patchBreak: (id, body) => exclusive(async () => {
+      const overlay = readOverlay();
+      const row = overlay.breaks.find((item) => item.id === id);
+      if (!row) missing("Rasten");
+      if (body.employeeId) row.employeeId = body.employeeId;
+      if (body.date) row.date = body.date;
+      if (body.kind) row.kind = body.kind;
+      if (body.startsAt) row.startsAt = body.startsAt.slice(0, 5);
+      if (body.endsAt) row.endsAt = body.endsAt.slice(0, 5);
+      if (body.workAreaId !== undefined) {
+        requireArea(overlay, body.workAreaId);
+        row.workAreaId = body.workAreaId;
+      }
+      row.updatedAt = new Date().toISOString();
+      writeOverlay(overlay);
+      return row;
+    }),
+    deleteBreak: (id) => exclusive(async () => {
+      const overlay = readOverlay();
+      const before = overlay.breaks.length;
+      overlay.breaks = overlay.breaks.filter((row) => row.id !== id);
+      if (overlay.breaks.length === before) missing("Rasten");
+      writeOverlay(overlay);
     }),
   };
 }

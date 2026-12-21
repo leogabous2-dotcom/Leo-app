@@ -799,6 +799,80 @@ label.block { display: flex; flex-direction: column; gap: 6px; font-size: 13px; 
   }
 }
 
+.incident-stack { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.incident-banner {
+  border: 2px solid var(--text);
+  border-radius: 16px;
+  padding: 12px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.incident-open {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  padding: 0;
+  color: inherit;
+  min-height: 44px;
+}
+.incident-title { display: flex; align-items: center; gap: 8px; }
+.incident-row.focus { outline: 2px solid var(--accent); outline-offset: 2px; }
+.follow.vip { border-left: 3px solid var(--text); }
+.badge.vip-badge {
+  border: 2px solid var(--text);
+  background: var(--surface);
+  font-weight: 800;
+  letter-spacing: 0.04em;
+}
+.cover-btn { height: 44px; min-height: 44px; margin-top: 8px; width: 100%; }
+.dip-alert {
+  margin: 0;
+  border: 2px solid var(--text);
+  border-radius: 12px;
+  padding: 10px 12px;
+  font-weight: 600;
+}
+.matrix-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.matrix { border-collapse: separate; border-spacing: 0; min-width: 100%; }
+.matrix th, .matrix td { min-height: 48px; padding: 4px; text-align: center; }
+.matrix-agent {
+  position: sticky;
+  left: 0;
+  background: var(--bg);
+  text-align: left;
+  z-index: 1;
+  min-width: 112px;
+}
+.matrix-person {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  min-height: 48px;
+  color: inherit;
+  padding: 0;
+  white-space: nowrap;
+}
+.matrix-cell {
+  min-width: 48px;
+  min-height: 48px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface);
+  font-size: 18px;
+  font-weight: 700;
+}
+.seg button { white-space: nowrap; }
+@media (max-width: 360px) {
+  .seg.dense button { font-size: 11px; padding: 0 1px; letter-spacing: -0.03em; }
+}
+
 @media (min-width: 800px) {
   body { background: #dfe3ea; }
   .app { box-shadow: 0 0 0 1px var(--line); }
