@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, errorText, isLocalMode } from "../api/client";
 import type {
-  Absence, AbsenceKind, CoachingKind, Employee, FollowUp, FollowUpRepeat, FollowUpTag, NoteTag, Shift, ShiftTemplate,
+  Absence, AbsenceKind, CoachingKind, Employee, FollowUp, FollowUpRepeat, FollowUpTag, NoteTag, ResponseTemplate, Shift, ShiftTemplate,
   Task, TaskPriority, WorkArea,
 } from "../api/types";
 import { useApp } from "../app/context";
@@ -523,7 +523,10 @@ export function EmployeeForm({ employee, onDone }: { employee?: Employee; onDone
   const [role, setRole] = useState(employee?.roleTitle ?? "");
   const [phone, setPhone] = useState(employee?.phone ?? "");
   const [email, setEmail] = useState(employee?.email ?? "");
-  const [started, setStarted] = useState(employee?.startedOn ?? "");
+  const [started, setStarted] = useState(employee?.startDate ?? employee?.startedOn ?? "");
+  const initialBirthday = employee?.birthday ?? "";
+  const [birthMonth, setBirthMonth] = useState(initialBirthday.slice(0, 2));
+  const [birthDay, setBirthDay] = useState(initialBirthday.slice(3, 5));
   const [skills, setSkills] = useState(employee?.skills ?? "");
   const [goals, setGoals] = useState(employee?.goals ?? "");
   const [areaIds, setAreaIds] = useState<string[]>(employee?.workAreaIds ?? []);
@@ -543,7 +546,9 @@ export function EmployeeForm({ employee, onDone }: { employee?: Employee; onDone
       roleTitle: role.trim() || null,
       phone: phone.trim() || null,
       email: email.trim() || null,
+      startDate: started || null,
       startedOn: started || null,
+      birthday: birthMonth && birthDay ? `${birthMonth}-${birthDay}` : null,
       skills,
       goals,
       workAreaIds: areaIds,
@@ -581,6 +586,29 @@ export function EmployeeForm({ employee, onDone }: { employee?: Employee; onDone
         {t("agent.field.started")}
         <input className="field" lang="sv-SE" type="date" value={started} onChange={(e) => setStarted(e.target.value)} />
       </label>
+      <div>
+        <p className="section-label" style={{ marginTop: 0 }}>{t("agent.field.birthday")} <span className="muted">({t("common.optional")})</span></p>
+        <div className="row">
+          <label className="block grow">
+            {t("agent.field.birthdayMonth")}
+            <select className="select" value={birthMonth} onChange={(e) => setBirthMonth(e.target.value)}>
+              <option value="">{t("common.none")}</option>
+              {["01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"].map((month) => (
+                <option key={month} value={month}>{month}</option>
+              ))}
+            </select>
+          </label>
+          <label className="block grow">
+            {t("agent.field.birthdayDay")}
+            <select className="select" value={birthDay} onChange={(e) => setBirthDay(e.target.value)}>
+              <option value="">{t("common.none")}</option>
+              {Array.from({ length: 31 }, (_, i) => String(i + 1).padStart(2, "0")).map((day) => (
+                <option key={day} value={day}>{Number(day)}</option>
+              ))}
+            </select>
+          </label>
+        </div>
+      </div>
       <div>
         <p className="section-label" style={{ marginTop: 0 }}>{t("agent.areas")}</p>
         <div className="wrap">
@@ -831,6 +859,64 @@ export function TemplateForm({ template, onDone }: { template?: ShiftTemplate; o
       {hm(end) <= hm(start) ? <p className="muted">{hm(start)}–{hm(end)} {t("shift.overnight")}</p> : null}
       <FieldError>{error}</FieldError>
       <button className="btn primary" type="submit" disabled={saving}>{t("common.save")}</button>
+      {template ? <button className="btn danger" type="button" onClick={() => void remove()}>{t("common.delete")}</button> : null}
+    </form>
+  );
+}
+
+export function ResponseTemplateForm({ template, onDone }: { template?: ResponseTemplate; onDone: () => void }) {
+  const { bump, toast } = useApp();
+  const [title, setTitle] = useState(template?.title ?? "");
+  const [category, setCategory] = useState(template?.category ?? "");
+  const [body, setBody] = useState(template?.body ?? "");
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    if (!title.trim()) { setError(t("validation.titleRequired")); return; }
+    if (!body.trim()) { setError(t("validation.noteRequired")); return; }
+    setSaving(true);
+    const payload = { title: title.trim(), category: category.trim() || "allmänt", body: body.trim() };
+    try {
+      if (template) await api.patchResponseTemplate(template.id, payload);
+      else await api.createResponseTemplate(payload);
+      bump();
+      onDone();
+    } catch (err) {
+      setError(errorText(err));
+      setSaving(false);
+    }
+  }
+
+  async function remove() {
+    if (!template) return;
+    try {
+      await api.deleteResponseTemplate(template.id);
+      bump();
+      onDone();
+      toast(t("replies.delete"));
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }
+
+  return (
+    <form onSubmit={save} className="stack">
+      <label className="block">
+        {t("replies.field.title")}
+        <input className="field" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} required />
+      </label>
+      <label className="block">
+        {t("replies.field.category")}
+        <input className="field" value={category} placeholder="allmänt" onChange={(e) => setCategory(e.target.value)} />
+      </label>
+      <label className="block">
+        {t("replies.field.body")}
+        <textarea className="textarea" value={body} onChange={(e) => setBody(e.target.value)} />
+      </label>
+      <FieldError>{error}</FieldError>
+      <button className="btn primary" type="submit" disabled={saving}>{template ? t("common.save") : t("replies.new")}</button>
       {template ? <button className="btn danger" type="button" onClick={() => void remove()}>{t("common.delete")}</button> : null}
     </form>
   );

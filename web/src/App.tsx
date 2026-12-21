@@ -7,12 +7,14 @@ import { Icon } from "./components/Icons";
 import { OfflineBanner, Segmented, Sheet } from "./components/Ui";
 import { FollowUpsScreen } from "./screens/FollowUpsScreen";
 import {
-  AbsenceForm, AccountForm, CoachingForm, EmployeeForm, FollowUpForm, NoteQuickForm, ShiftForm, TaskForm, TemplateForm, WorkAreaForm,
+  AbsenceForm, AccountForm, CoachingForm, EmployeeForm, FollowUpForm, NoteQuickForm, ResponseTemplateForm, ShiftForm, TaskForm, TemplateForm, WorkAreaForm,
 } from "./screens/forms";
 import { NoteEditor, NotesScreen } from "./screens/NotesScreens";
+import { SearchOverlay } from "./screens/SearchOverlay";
 import { EmployeeScreen, PresetsScreen, TeamScreen } from "./screens/TeamScreens";
 import { TodayScreen } from "./screens/TodayScreen";
-import { mondayOf, stockholmToday } from "./lib/time";
+import { downloadIcs, weekCalendarIcs } from "./lib/ics";
+import { addDays, mondayOf, stockholmToday } from "./lib/time";
 import { t, type StringKey } from "./strings";
 
 export function App() {
@@ -93,6 +95,7 @@ function Shell({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [route, setRoute] = useState<Route>(() => parseRoute(location.pathname, location.search));
   const [epoch, setEpoch] = useState(0);
   const [sheet, setSheet] = useState<SheetState | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
   const [toasts, setToasts] = useState<{ id: number; message: string; onUndo?: () => void | Promise<void> }[]>([]);
   const [online, setOnline] = useState(navigator.onLine);
   const depth = useRef(0);
@@ -160,7 +163,7 @@ function Shell({ user, onLogout }: { user: User; onLogout: () => void }) {
     document.title = `${t(titles[route.name])} · Leo`;
   }, [route]);
 
-  const value = { user, route, navigate, back, epoch, bump, toast, openSheet, closeSheet };
+  const value = { user, route, navigate, back, epoch, bump, toast, openSheet, closeSheet, openSearch: () => setSearchOpen(true) };
   const tabs = isTabRoute(route);
 
   function onTab(name: "today" | "team" | "followups" | "notes") {
@@ -175,6 +178,10 @@ function Shell({ user, onLogout }: { user: User; onLogout: () => void }) {
   }
 
   function onFab() {
+    if (route.name === "notes" && route.view === "replies") {
+      openSheet({ kind: "reply" });
+      return;
+    }
     const tab: QuickTab = route.name === "followups" ? "followup" : route.name === "notes" ? "note" : "task";
     const date = route.name === "today" ? route.date : undefined;
     openSheet({ kind: "quick", tab, ...(date ? { date } : {}) });
@@ -212,6 +219,7 @@ function Shell({ user, onLogout }: { user: User; onLogout: () => void }) {
             <TabButton id="notes" label={t("tab.notes")} icon="notes" current={tabOf(route) === "notes"} onClick={() => onTab("notes")} />
           </nav>
         ) : null}
+        {searchOpen ? <SearchOverlay onClose={() => setSearchOpen(false)} /> : null}
         {sheet ? <SheetHost sheet={sheet} onClose={closeSheet} onLogout={onLogout} /> : null}
       </div>
     </AppProvider>
@@ -300,6 +308,13 @@ function SheetHost({ sheet, onClose, onLogout }: { sheet: SheetState; onClose: (
       </Sheet>
     );
   }
+  if (sheet.kind === "reply") {
+    return (
+      <Sheet title={sheet.template ? t("replies.edit") : t("replies.new")} onClose={onClose}>
+        <ResponseTemplateForm template={sheet.template} onDone={onClose} />
+      </Sheet>
+    );
+  }
   if (sheet.kind === "account") return <Sheet title={t("account.title")} onClose={onClose}><AccountForm onLoggedOut={onLogout} /></Sheet>;
   if (sheet.kind === "backup") return <Sheet title={t("backup.title")} onClose={onClose}><BackupPanel onClose={onClose} /></Sheet>;
   if (sheet.kind === "confirm") {
@@ -350,6 +365,23 @@ function BackupPanel({ onClose }: { onClose: () => void }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  async function onExportCalendar() {
+    try {
+      const today = stockholmToday();
+      const monday = mondayOf(today);
+      const [followUps, shifts, employees, areas] = await Promise.all([
+        api.followUps(),
+        api.shifts({ from: monday, to: addDays(monday, 7) }),
+        api.employees(),
+        api.workAreas(),
+      ]);
+      downloadIcs(`leo-kalender-${today}.ics`, weekCalendarIcs(followUps, shifts, employees, areas, today));
+      toast(t("calendar.added"));
+    } catch (err) {
+      setError(errorText(err, t("backup.exportFailed")));
+    }
+  }
 
   async function onExport() {
     try {
@@ -402,6 +434,7 @@ function BackupPanel({ onClose }: { onClose: () => void }) {
     <div className="stack">
       <p className="muted" style={{ margin: 0 }}>{t("backup.localNote")}</p>
       <button type="button" className="btn primary" onClick={() => void onExport()}>{t("backup.export")}</button>
+      <button type="button" className="btn secondary" onClick={() => void onExportCalendar()}>{t("calendar.export")}</button>
       <button type="button" className="btn secondary" onClick={() => fileRef.current?.click()}>{t("backup.import")}</button>
       <input
         ref={fileRef}

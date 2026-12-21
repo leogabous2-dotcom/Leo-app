@@ -1,5 +1,5 @@
 import { createContext, useContext, type ReactNode } from "react";
-import type { Absence, Employee, FollowUp, Shift, ShiftTemplate, Task, User, WorkArea } from "../api/types";
+import type { Absence, Employee, FollowUp, ResponseTemplate, Shift, ShiftTemplate, Task, User, WorkArea } from "../api/types";
 import type { Route } from "./router";
 
 export type QuickTab = "task" | "followup" | "note";
@@ -14,6 +14,7 @@ export type SheetState =
   | { kind: "absence"; absence?: Absence; employeeId?: string }
   | { kind: "coaching"; employeeId: string }
   | { kind: "template"; template?: ShiftTemplate }
+  | { kind: "reply"; template?: ResponseTemplate }
   | { kind: "account" }
   | { kind: "backup" }
   | { kind: "confirm"; title: string; body: string; confirm: string; onConfirm: () => Promise<void> | void }
@@ -29,6 +30,7 @@ export type AppContextValue = {
   toast: (message: string, onUndo?: () => void | Promise<void>) => void;
   openSheet: (sheet: SheetState) => void;
   closeSheet: () => void;
+  openSearch: () => void;
 };
 
 const Ctx = createContext<AppContextValue | null>(null);

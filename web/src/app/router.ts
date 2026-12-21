@@ -12,7 +12,7 @@ export type Route =
   | { name: "employee"; id: string }
   | { name: "presets" }
   | { name: "followups" }
-  | { name: "notes"; employeeId?: string; workAreaId?: string; tag?: NoteTag }
+  | { name: "notes"; employeeId?: string; workAreaId?: string; tag?: NoteTag; view?: "notes" | "replies" }
   | { name: "note"; id: string; employeeId?: string; workAreaId?: string; tag?: NoteTag };
 
 /** Vite base without the trailing slash. Empty when the app is served at `/`. */
@@ -61,7 +61,7 @@ export function parseRoute(pathname: string, search = "", now = new Date(), base
     const link = { ...(employeeId ? { employeeId } : {}), ...(workAreaId ? { workAreaId } : {}), ...(tag ? { tag } : {}) };
     if (parts[1] === "ny") return { name: "note", id: "new", ...link };
     if (parts[1]) return { name: "note", id: parts[1], ...link };
-    return { name: "notes", ...link };
+    return { name: "notes", ...link, ...(params.get("vy") === "snabbsvar" ? { view: "replies" as const } : {}) };
   }
   return { name: "today", date: params.get("datum") || today };
 }
@@ -98,7 +98,12 @@ function hrefPath(route: Route, now: Date): string {
     case "followups":
       return "/uppfoljningar";
     case "notes":
-      return "/anteckningar" + q({ anstalld: route.employeeId, omrade: route.workAreaId, tag: route.tag });
+      return "/anteckningar" + q({
+        anstalld: route.employeeId,
+        omrade: route.workAreaId,
+        tag: route.tag,
+        vy: route.view === "replies" ? "snabbsvar" : undefined,
+      });
     case "note":
       return `/anteckningar/${route.id}` + q({ anstalld: route.employeeId, omrade: route.workAreaId, tag: route.tag });
   }

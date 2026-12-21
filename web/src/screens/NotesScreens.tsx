@@ -4,7 +4,8 @@ import type { Employee, Note, NoteTag, WorkArea } from "../api/types";
 import { useApp } from "../app/context";
 import { useLoad } from "../app/useLoad";
 import { Icon } from "../components/Icons";
-import { EmptyState, FieldError, LoadGate, SearchField, SwipeRow } from "../components/Ui";
+import { EmptyState, FieldError, LoadGate, SearchButton, SearchField, Segmented, SwipeRow } from "../components/Ui";
+import { RepliesPanel } from "./RepliesPanel";
 import { formatDay, formatHm } from "../lib/time";
 import { t } from "../strings";
 import { TagAndLinks, noteTagLabel } from "./forms";
@@ -12,20 +13,21 @@ import { TagAndLinks, noteTagLabel } from "./forms";
 const TAGS: NoteTag[] = ["one_on_one", "coaching", "escalation", "handover"];
 
 export function NotesScreen() {
-  const { route, navigate, epoch, openSheet, bump, toast } = useApp();
+  const { route, navigate, epoch, openSheet, bump, toast, openSearch } = useApp();
   const presetEmployee = route.name === "notes" ? route.employeeId : undefined;
   const presetArea = route.name === "notes" ? route.workAreaId : undefined;
   const presetTag = route.name === "notes" ? route.tag : undefined;
   const [query, setQuery] = useState("");
   const [tag, setTag] = useState<NoteTag | "">(presetTag ?? "");
+  const view = route.name === "notes" && route.view === "replies" ? "replies" : "notes";
   const load = useLoad(async () => {
-    const [notes, employees, areas] = await Promise.all([api.notes(), api.employees(), api.workAreas()]);
-    return { notes, employees, areas };
+    const [notes, employees, areas, templates] = await Promise.all([api.notes(), api.employees(), api.workAreas(), api.responseTemplates()]);
+    return { notes, employees, areas, templates };
   }, [epoch]);
 
   return (
     <LoadGate load={load}>
-      {({ notes, employees, areas }) => {
+      {({ notes, employees, areas, templates }) => {
         const people = new Map(employees.map((employee) => [employee.id, employee]));
         const areaNames = new Map(areas.map((area) => [area.id, area.name]));
         const q = query.trim().toLocaleLowerCase("sv");
@@ -40,10 +42,28 @@ export function NotesScreen() {
           <div className="pad stack">
             <header className="header" style={{ margin: "0 -16px" }}>
               <div>
-                <h1 className="title">{t("notes.title")}</h1>
-                <p className="muted" style={{ margin: "2px 0 0" }}>{t("notes.count", { n: visible.length })}</p>
+                <h1 className="title">{view === "replies" ? t("replies.title") : t("notes.title")}</h1>
+                <p className="muted" style={{ margin: "2px 0 0" }}>{view === "replies" ? templates.length : t("notes.count", { n: visible.length })}</p>
               </div>
+              <SearchButton onClick={openSearch} />
             </header>
+            <Segmented
+              label={t("notes.title")}
+              value={view}
+              onChange={(next) => navigate({
+                name: "notes",
+                ...(presetEmployee ? { employeeId: presetEmployee } : {}),
+                ...(presetArea ? { workAreaId: presetArea } : {}),
+                ...(presetTag ? { tag: presetTag } : {}),
+                ...(next === "replies" ? { view: "replies" as const } : {}),
+              }, "replace")}
+              options={[
+                { value: "notes", label: t("notes.segment.notes") },
+                { value: "replies", label: t("notes.segment.replies") },
+              ]}
+            />
+            {view === "replies" ? <RepliesPanel templates={templates} /> : (
+            <>
             <SearchField label={t("notes.search")} value={query} onChange={setQuery} />
             <div className="wrap">
               <button type="button" className="chip" aria-pressed={tag === ""} onClick={() => setTag("")}>{t("common.all")}</button>
@@ -75,6 +95,8 @@ export function NotesScreen() {
                   </SwipeRow>
                 ))}
               </div>
+            )}
+            </>
             )}
           </div>
         );

@@ -16,6 +16,10 @@ export type Employee = {
   email: string | null;
   active: boolean;
   startedOn: string | null;
+  /** Month-day `MM-DD`, or null. */
+  birthday: string | null;
+  /** Stockholm date `YYYY-MM-DD`, or null. Kept in sync with `startedOn`. */
+  startDate: string | null;
   skills: string;
   goals: string;
   workAreaIds: string[];
@@ -212,6 +216,8 @@ export type EmployeeWrite = {
   phone?: string | null;
   email?: string | null;
   startedOn?: string | null;
+  startDate?: string | null;
+  birthday?: string | null;
   skills?: string;
   goals?: string;
   workAreaIds?: string[];
@@ -273,6 +279,25 @@ export type NoteWrite = {
   workAreaId?: string | null;
   tag?: NoteTag | null;
   pinned?: boolean;
+};
+
+export type ResponseTemplate = {
+  id: string;
+  title: string;
+  category: string;
+  body: string;
+  usageCount: number;
+  lastUsedAt: string | null;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type ResponseTemplateWrite = {
+  title?: string;
+  category?: string;
+  body?: string;
+  sortOrder?: number;
 };
 
 export type NoteQuery = {
@@ -340,4 +365,10 @@ export type LeoApi = {
   checklist: (date: string) => Promise<ChecklistDay>;
   setChecklistItem: (date: string, itemId: string, done: boolean) => Promise<ChecklistDay>;
   setChecklistEnabled: (id: ChecklistTemplateId, enabled: boolean) => Promise<ChecklistDay>;
+
+  responseTemplates: () => Promise<ResponseTemplate[]>;
+  createResponseTemplate: (body: ResponseTemplateWrite) => Promise<ResponseTemplate>;
+  patchResponseTemplate: (id: string, body: ResponseTemplateWrite) => Promise<ResponseTemplate>;
+  deleteResponseTemplate: (id: string) => Promise<void>;
+  useResponseTemplate: (id: string) => Promise<ResponseTemplate>;
 };

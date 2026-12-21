@@ -85,6 +85,14 @@ export function Switch({ checked, onChange, label, hint }: { checked: boolean; o
   );
 }
 
+export function SearchButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button type="button" className="icon-btn" aria-label={t("search.open")} onClick={onClick}>
+      <Icon name="search" />
+    </button>
+  );
+}
+
 export function SearchField({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
   return (
     <label className="search">
