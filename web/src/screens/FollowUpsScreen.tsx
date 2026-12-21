@@ -7,8 +7,9 @@ import { Icon } from "../components/Icons";
 import { EmptyState, LoadGate, SearchButton, Segmented } from "../components/Ui";
 import { downloadIcs, followUpIcs } from "../lib/ics";
 import { caseChip, isFollowUpOverdue, isVipFollowUp } from "../lib/service";
-import { formatDay, formatHm, localDate, stockholmToday } from "../lib/time";
+import { formatDay, formatHm, localDate, mondayOf, stockholmToday } from "../lib/time";
 import { t } from "../strings";
+import { ContactTrendsPanel } from "./Drop3BScreens";
 import { IncidentLog } from "./Drop3Screens";
 import { followTagLabel } from "./forms";
 
@@ -107,23 +108,26 @@ export function FollowUpCard({ item, employees, areas }: { item: FollowUp; emplo
 
 export function FollowUpsScreen() {
   const { epoch, openSearch, route, navigate } = useApp();
-  const view = route.name === "followups" && route.view === "incidents" ? "incidents" : "followups";
+  const view = route.name === "followups" && route.view === "incidents" ? "incidents" : route.name === "followups" && route.view === "trends" ? "trends" : "followups";
   const load = useLoad(async () => {
-    const [followUps, employees, areas, incidents] = await Promise.all([
+    const [followUps, employees, areas, incidents, trends, counts] = await Promise.all([
       api.followUps(),
       api.employees(),
       api.workAreas(),
       api.incidents(),
+      api.contactTrends(),
+      api.contactTrendCounts(),
     ]);
-    return { followUps, employees, areas, incidents };
+    return { followUps, employees, areas, incidents, trends, counts };
   }, [epoch]);
   const [status, setStatus] = useState<"active" | "overdue" | "done">("active");
   const [tag, setTag] = useState<FollowUpTag | "">("");
+  const [trendWeek, setTrendWeek] = useState(mondayOf(stockholmToday()));
   const today = stockholmToday();
 
   return (
     <LoadGate load={load}>
-      {({ followUps, employees, areas, incidents }) => {
+      {({ followUps, employees, areas, incidents, trends, counts }) => {
         const visible = followUps.filter((item) => {
           if (tag && item.tag !== tag) return false;
           if (status === "done") return item.done;
@@ -146,21 +150,32 @@ export function FollowUpsScreen() {
             <header className="header" style={{ margin: "0 -16px" }}>
               <div>
                 <h1 className="title">{t("follow.title")}</h1>
-                <p className="muted" style={{ margin: "2px 0 0" }}>{view === "incidents" ? incidents.length : visible.length}</p>
+                <p className="muted" style={{ margin: "2px 0 0" }}>{view === "incidents" ? incidents.length : view === "trends" ? trends.filter((row) => !row.archived).length : visible.length}</p>
               </div>
               <SearchButton onClick={openSearch} />
             </header>
             <Segmented
               dense
+              triple
               label={t("follow.title")}
               value={view}
-              onChange={(next) => navigate({ name: "followups", view: next === "incidents" ? "incidents" : undefined }, "replace")}
+              onChange={(next) => navigate({ name: "followups", view: next === "followups" ? undefined : next }, "replace")}
               options={[
                 { value: "followups", label: t("follow.segment.followups") },
                 { value: "incidents", label: t("follow.segment.incidents") },
+                { value: "trends", label: t("follow.segment.trends") },
               ]}
             />
-            {view === "incidents" ? <IncidentLog incidents={incidents} areas={areas} focusId={route.name === "followups" ? route.incidentId : undefined} /> : (
+            {view === "incidents" ? <IncidentLog incidents={incidents} areas={areas} focusId={route.name === "followups" ? route.incidentId : undefined} /> : view === "trends" ? (
+              <ContactTrendsPanel
+                trends={trends}
+                counts={counts}
+                areas={areas}
+                weekStart={trendWeek}
+                onWeek={setTrendWeek}
+                focusId={route.name === "followups" ? route.trendId : undefined}
+              />
+            ) : (
             <>
             <Segmented
               dense

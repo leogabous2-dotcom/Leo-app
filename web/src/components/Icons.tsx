@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 
-type Name = "today" | "team" | "notes" | "followups" | "plus" | "search" | "chevron" | "back" | "calendar" | "phone" | "mail" | "check" | "more" | "close" | "gear" | "warn";
+type Name = "today" | "team" | "notes" | "followups" | "plus" | "search" | "chevron" | "back" | "calendar" | "phone" | "mail" | "check" | "more" | "close" | "gear" | "warn" | "send";
 
 const paths: Record<Name, ReactNode> = {
   today: <><rect x="4" y="5" width="16" height="15" rx="2" /><path d="M8 3v4M16 3v4M4 10h16" /></>,
@@ -19,6 +19,7 @@ const paths: Record<Name, ReactNode> = {
   more: <><circle cx="6" cy="12" r="1.2" fill="currentColor" /><circle cx="12" cy="12" r="1.2" fill="currentColor" /><circle cx="18" cy="12" r="1.2" fill="currentColor" /></>,
   close: <path d="M6 6l12 12M18 6L6 18" />,
   warn: <><path d="M12 4.5 21 19.5H3L12 4.5z" /><path d="M12 10v4.5M12 17.2v.2" /></>,
+  send: <><path d="M4 12h12" /><path d="M12 6l6 6-6 6" /></>,
 };
 
 export function Icon({ name, size = 24 }: { name: Name; size?: number }) {

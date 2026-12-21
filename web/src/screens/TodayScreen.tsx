@@ -6,9 +6,11 @@ import { useLoad } from "../app/useLoad";
 import { Icon } from "../components/Icons";
 import { LoadGate, SearchButton, Segmented, SwipeRow } from "../components/Ui";
 import { celebrationsFor } from "../lib/celebrations";
+import { inboxCount } from "../lib/quickCaptures";
 import { compareTasks, isOverdue, onTodayList } from "../lib/tasks";
 import { formatDay, formatHm, localDate, stockholmToday } from "../lib/time";
 import { t } from "../strings";
+import { QuickCaptureBar, TeamPulseCard } from "./Drop3BScreens";
 import { IncidentBanner, StaffingCard } from "./Drop3Screens";
 import { FollowUpCard } from "./FollowUpsScreen";
 
@@ -16,7 +18,7 @@ export function TodayScreen() {
   const { route, navigate, epoch, bump, toast, openSheet, openSearch } = useApp();
   const date = route.name === "today" ? route.date : stockholmToday();
   const load = useLoad(async () => {
-    const [board, tasks, employees, areas, checklist, incidents, breaks, shifts] = await Promise.all([
+    const [board, tasks, employees, areas, checklist, incidents, breaks, shifts, captures, pulse] = await Promise.all([
       api.today(date),
       api.tasks(),
       api.employees(),
@@ -25,8 +27,10 @@ export function TodayScreen() {
       api.incidents(),
       api.breaks({ date }),
       api.shifts({ from: date, to: date }),
+      api.quickCaptures(),
+      api.teamPulse(date),
     ]);
-    return { board, tasks, employees, areas, checklist, incidents, breaks, shifts };
+    return { board, tasks, employees, areas, checklist, incidents, breaks, shifts, captures, pulse };
   }, [date, epoch]);
   const [segment, setSegment] = useState<"today" | "all">("today");
 
@@ -50,7 +54,7 @@ export function TodayScreen() {
 
   return (
     <LoadGate load={load}>
-      {({ board, tasks, employees, areas, checklist, incidents, breaks, shifts }) => {
+      {({ board, tasks, employees, areas, checklist, incidents, breaks, shifts, captures, pulse }) => {
         const people = new Map(employees.map((employee) => [employee.id, employee]));
         const visible = (segment === "today" ? tasks.filter((task) => onTodayList(task, date)) : tasks)
           .slice()
@@ -75,6 +79,8 @@ export function TodayScreen() {
             </header>
 
             <IncidentBanner incidents={incidents} areas={areas} />
+
+            <QuickCaptureBar inboxCount={inboxCount(captures)} />
 
             {(() => {
               const celebrations = celebrationsFor(employees, date);
@@ -153,6 +159,8 @@ export function TodayScreen() {
               ))}
               <button type="button" className="btn secondary" onClick={() => void copyHandover()}>{t("today.copyHandover")}</button>
             </div>
+
+            <TeamPulseCard date={date} pulse={pulse} />
           </div>
         );
       }}

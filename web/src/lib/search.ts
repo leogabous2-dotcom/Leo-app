@@ -1,7 +1,7 @@
-import type { CoachingSession, Employee, FollowUp, Incident, Note, ResponseTemplate, Task, WorkArea } from "../api/types";
+import type { CoachingSession, ContactTrend, Employee, EscalationContact, FollowUp, Incident, Note, QuickCapture, ResponseTemplate, Task, WorkArea } from "../api/types";
 import { coachingSessionKindLabel } from "./coaching";
 
-export type SearchGroupId = "employees" | "followUps" | "incidents" | "tasks" | "notes" | "coaching" | "templates" | "areas";
+export type SearchGroupId = "employees" | "followUps" | "incidents" | "tasks" | "notes" | "coaching" | "templates" | "areas" | "inbox" | "trends" | "contacts";
 
 export type SearchHit = {
   id: string;
@@ -25,6 +25,9 @@ export const SEARCH_GROUP_ORDER: { id: SearchGroupId; label: string }[] = [
   { id: "coaching", label: "Coaching" },
   { id: "templates", label: "Snabbsvar" },
   { id: "areas", label: "Arbetsområden" },
+  { id: "inbox", label: "Inkorg" },
+  { id: "trends", label: "Kundtrender" },
+  { id: "contacts", label: "Kontakter" },
 ];
 
 /** Case- and diacritic-insensitive fold for Swedish search. */
@@ -52,6 +55,9 @@ export function searchApp(query: string, data: {
   templates: ResponseTemplate[];
   areas: WorkArea[];
   employeesById?: Map<string, string>;
+  quickCaptures?: QuickCapture[];
+  contactTrends?: ContactTrend[];
+  escalationContacts?: EscalationContact[];
 }): SearchGroup[] {
   const q = query.trim();
   if (q.length < 1) return [];
@@ -95,8 +101,19 @@ export function searchApp(query: string, data: {
   const areas = data.areas.filter((row) => matchesQuery(row.name, q))
     .map((row) => hit("areas", row.id, row.name, ""));
 
+  const inbox = (data.quickCaptures ?? []).filter((row) => row.status === "inbox" && matchesQuery(row.text, q))
+    .map((row) => hit("inbox", row.id, row.text, ""));
+
+  const trends = (data.contactTrends ?? []).filter((row) => !row.archived && matchesQuery(row.label, q))
+    .map((row) => hit("trends", row.id, row.label, ""));
+
+  const contacts = (data.escalationContacts ?? []).filter((row) => matchesQuery(
+    `${row.name} ${row.area} ${row.contact} ${row.notes ?? ""}`,
+    q,
+  )).map((row) => hit("contacts", row.id, row.name, row.contact));
+
   const grouped: Record<SearchGroupId, SearchHit[]> = {
-    employees, followUps, incidents, tasks, notes, coaching, templates, areas,
+    employees, followUps, incidents, tasks, notes, coaching, templates, areas, inbox, trends, contacts,
   };
 
   return SEARCH_GROUP_ORDER

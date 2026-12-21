@@ -53,15 +53,16 @@ export function EmptyState({ icon, title, body, action, secondary }: {
   );
 }
 
-export function Segmented<T extends string>({ label, value, onChange, options, dense }: {
+export function Segmented<T extends string>({ label, value, onChange, options, dense, triple }: {
   label: string;
   value: T;
   onChange: (v: T) => void;
   options: { value: T; label: string }[];
   dense?: boolean;
+  triple?: boolean;
 }) {
   return (
-    <div className={dense ? "seg dense" : "seg"} role="group" aria-label={label}>
+    <div className={["seg", dense ? "dense" : "", triple ? "triple" : ""].filter(Boolean).join(" ")} role="group" aria-label={label}>
       {options.map((o) => (
         <button key={o.value} type="button" aria-pressed={value === o.value} onClick={() => onChange(o.value)}>{o.label}</button>
       ))}

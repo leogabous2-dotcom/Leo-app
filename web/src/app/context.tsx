@@ -1,13 +1,13 @@
 import { createContext, useContext, type ReactNode } from "react";
-import type { Absence, BreakSlot, CoachingSession, Employee, FollowUp, Incident, KpiEntry, OnboardingItem, ResponseTemplate, Shift, ShiftTemplate, Task, User, WorkArea } from "../api/types";
+import type { Absence, BreakSlot, CoachingSession, ContactTrend, Employee, EscalationContact, FollowUp, Incident, KpiEntry, OnboardingItem, ResponseTemplate, Shift, ShiftTemplate, Task, User, WorkArea } from "../api/types";
 import type { Route } from "./router";
 
 export type QuickTab = "task" | "followup" | "note";
 
 export type SheetState =
-  | { kind: "quick"; tab: QuickTab; employeeId?: string; date?: string }
-  | { kind: "task"; task: Task }
-  | { kind: "followup"; followUp?: FollowUp; employeeId?: string }
+  | { kind: "quick"; tab: QuickTab; employeeId?: string; date?: string; title?: string; body?: string; captureId?: string }
+  | { kind: "task"; task?: Task; title?: string; captureId?: string }
+  | { kind: "followup"; followUp?: FollowUp; employeeId?: string; title?: string; captureId?: string }
   | { kind: "shift"; shift?: Shift; employeeId?: string; date?: string }
   | { kind: "employee"; employee?: Employee }
   | { kind: "area"; area?: WorkArea }
@@ -26,7 +26,12 @@ export type SheetState =
   | { kind: "incident"; incident?: Incident }
   | { kind: "breaks"; date: string }
   | { kind: "break"; date: string; slot?: BreakSlot; employeeId?: string }
-  | { kind: "coverage"; areaId?: string; date: string };
+  | { kind: "coverage"; areaId?: string; date: string }
+  | { kind: "inbox" }
+  | { kind: "weeklyReport"; monday?: string }
+  | { kind: "contactTrend"; trend?: ContactTrend }
+  | { kind: "manageTrends" }
+  | { kind: "escalationContact"; contact?: EscalationContact };
 
 export type AppContextValue = {
   user: User;

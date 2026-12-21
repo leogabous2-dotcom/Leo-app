@@ -869,9 +869,62 @@ label.block { display: flex; flex-direction: column; gap: 6px; font-size: 13px; 
   font-weight: 700;
 }
 .seg button { white-space: nowrap; }
+.seg.triple button { font-size: 14px; padding: 0 4px; }
 @media (max-width: 360px) {
   .seg.dense button { font-size: 11px; padding: 0 1px; letter-spacing: -0.03em; }
 }
+@media (max-width: 320px) {
+  .seg.triple button { font-size: 13px; padding: 0 2px; letter-spacing: -0.02em; }
+}
+
+.capture-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0 12px;
+}
+.capture-form {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.capture-input { height: 48px; flex: 1; min-width: 0; }
+.capture-send { width: 44px; height: 44px; flex: 0 0 44px; }
+.capture-inbox { min-height: 44px; }
+.capture-item { display: flex; flex-direction: column; gap: 8px; }
+.pulse-card { display: flex; flex-direction: column; gap: 10px; margin-top: 16px; margin-bottom: 72px; }
+.pulse-chip { min-height: 44px; min-width: 44px; }
+.week-switch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.report-preview {
+  margin: 0;
+  white-space: pre-wrap;
+  font: inherit;
+  background: var(--fill);
+  border-radius: 12px;
+  padding: 12px;
+}
+.trend-card { display: flex; flex-direction: column; gap: 10px; }
+.trend-count { font-size: 32px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.trend-step { min-width: 44px; min-height: 44px; }
+.contact-card { display: flex; flex-direction: column; gap: 8px; }
+.contact-line { margin: 0; }
+.contact-notes {
+  margin: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.contact-call { min-height: 44px; display: inline-flex; align-items: center; }
+.card.focus { outline: 2px solid var(--accent); }
 
 @media (min-width: 800px) {
   body { background: #dfe3ea; }

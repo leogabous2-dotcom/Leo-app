@@ -5,6 +5,9 @@ import { AppProvider, useApp, type QuickTab, type SheetState } from "./app/conte
 import { href, isTabRoute, parentOf, parseRoute, tabOf, type Route } from "./app/router";
 import { Icon } from "./components/Icons";
 import { OfflineBanner, Segmented, Sheet } from "./components/Ui";
+import {
+  ContactTrendForm, EscalationContactForm, InboxSheet, ManageTrendsSheet, WeeklyReportSheet,
+} from "./screens/Drop3BScreens";
 import { BreakForm, BreaksSheet, CoverageSheet, IncidentForm } from "./screens/Drop3Screens";
 import { FollowUpsScreen } from "./screens/FollowUpsScreen";
 import {
@@ -183,6 +186,14 @@ function Shell({ user, onLogout }: { user: User; onLogout: () => void }) {
       openSheet({ kind: "reply" });
       return;
     }
+    if (route.name === "notes" && route.view === "contacts") {
+      openSheet({ kind: "escalationContact" });
+      return;
+    }
+    if (route.name === "followups" && route.view === "trends") {
+      openSheet({ kind: "contactTrend" });
+      return;
+    }
     const tab: QuickTab = route.name === "followups" ? "followup" : route.name === "notes" ? "note" : "task";
     const date = route.name === "today" ? route.date : undefined;
     openSheet({ kind: "quick", tab, ...(date ? { date } : {}) });
@@ -260,15 +271,21 @@ function SheetHost({ sheet, onClose, onLogout }: { sheet: SheetState; onClose: (
   if (sheet.kind === "quick") {
     return (
       <Sheet title={t("quickAdd.title")} onClose={onClose}>
-        <QuickAdd initial={sheet.tab} employeeId={sheet.employeeId} onClose={onClose} />
+        <QuickAdd initial={sheet.tab} employeeId={sheet.employeeId} title={sheet.title} body={sheet.body} captureId={sheet.captureId} onClose={onClose} />
       </Sheet>
     );
   }
-  if (sheet.kind === "task") return <Sheet title={t("common.edit")} onClose={onClose}><TaskForm task={sheet.task} onDone={onClose} /></Sheet>;
+  if (sheet.kind === "task") {
+    return (
+      <Sheet title={sheet.task ? t("common.edit") : t("task.add")} onClose={onClose}>
+        <TaskForm task={sheet.task} prefillTitle={sheet.title} captureId={sheet.captureId} onDone={onClose} />
+      </Sheet>
+    );
+  }
   if (sheet.kind === "followup") {
     return (
       <Sheet title={sheet.followUp ? t("follow.edit") : t("follow.add")} onClose={onClose}>
-        <FollowUpForm followUp={sheet.followUp} employeeId={sheet.employeeId} onDone={onClose} />
+        <FollowUpForm followUp={sheet.followUp} employeeId={sheet.employeeId} prefillTitle={sheet.title} captureId={sheet.captureId} onDone={onClose} />
       </Sheet>
     );
   }
@@ -357,6 +374,23 @@ function SheetHost({ sheet, onClose, onLogout }: { sheet: SheetState; onClose: (
   if (sheet.kind === "coverage") {
     return <Sheet title={t("skills.coverage")} onClose={onClose}><CoverageSheet areaId={sheet.areaId} date={sheet.date} /></Sheet>;
   }
+  if (sheet.kind === "inbox") return <Sheet title={t("capture.inboxTitle")} onClose={onClose}><InboxSheet onClose={onClose} /></Sheet>;
+  if (sheet.kind === "weeklyReport") return <Sheet title={t("pulse.report")} onClose={onClose}><WeeklyReportSheet monday={sheet.monday} /></Sheet>;
+  if (sheet.kind === "contactTrend") {
+    return (
+      <Sheet title={sheet.trend ? t("trends.editTitle") : t("trends.newTitle")} onClose={onClose}>
+        <ContactTrendForm trend={sheet.trend} onDone={onClose} />
+      </Sheet>
+    );
+  }
+  if (sheet.kind === "manageTrends") return <Sheet title={t("trends.manageTitle")} onClose={onClose}><ManageTrendsSheet /></Sheet>;
+  if (sheet.kind === "escalationContact") {
+    return (
+      <Sheet title={sheet.contact ? t("contacts.edit") : t("contacts.new")} onClose={onClose}>
+        <EscalationContactForm contact={sheet.contact} onDone={onClose} />
+      </Sheet>
+    );
+  }
   if (sheet.kind === "account") return <Sheet title={t("account.title")} onClose={onClose}><AccountForm onLoggedOut={onLogout} /></Sheet>;
   if (sheet.kind === "backup") return <Sheet title={t("backup.title")} onClose={onClose}><BackupPanel onClose={onClose} /></Sheet>;
   if (sheet.kind === "confirm") {
@@ -381,7 +415,7 @@ function SheetHost({ sheet, onClose, onLogout }: { sheet: SheetState; onClose: (
   );
 }
 
-function QuickAdd({ initial, employeeId, onClose }: { initial: QuickTab; employeeId?: string; onClose: () => void }) {
+function QuickAdd({ initial, employeeId, title, body, captureId, onClose }: { initial: QuickTab; employeeId?: string; title?: string; body?: string; captureId?: string; onClose: () => void }) {
   const [tab, setTab] = useState(initial);
   return (
     <>
@@ -395,9 +429,9 @@ function QuickAdd({ initial, employeeId, onClose }: { initial: QuickTab; employe
           { value: "note", label: t("quickAdd.tab.note") },
         ]}
       />
-      {tab === "task" ? <TaskForm assigneeId={employeeId} onDone={onClose} /> : null}
-      {tab === "followup" ? <FollowUpForm employeeId={employeeId} onDone={onClose} /> : null}
-      {tab === "note" ? <NoteQuickForm employeeId={employeeId} onDone={onClose} /> : null}
+      {tab === "task" ? <TaskForm assigneeId={employeeId} prefillTitle={title} captureId={captureId} onDone={onClose} /> : null}
+      {tab === "followup" ? <FollowUpForm employeeId={employeeId} prefillTitle={title ?? body} captureId={captureId} onDone={onClose} /> : null}
+      {tab === "note" ? <NoteQuickForm employeeId={employeeId} prefillBody={body ?? title} captureId={captureId} onDone={onClose} /> : null}
     </>
   );
 }

@@ -2,10 +2,11 @@ import { ApiError } from "./errors";
 import { pages, request } from "./http";
 import type {
   Absence, AbsenceWrite, BreakKind, BreakSlot, BreakWrite, ChecklistState, ChecklistTemplateId, CoachingEntry, CoachingSession, CoachingSessionKind, CoachingSessionWrite, CoachingWrite,
-  Employee, EmployeeWrite, FollowUp, FollowUpWrite, Incident, IncidentWrite, KpiEntry, KpiEntryWrite, LanguageLevel, LeoApi, Note, NoteQuery, NoteTag, NoteWrite,
-  OnboardingItem, OnboardingItemWrite, OnboardingTemplateItem, ResponseTemplate, ResponseTemplateWrite,
-  Shift, ShiftTemplate, ShiftWrite, SkillLevel, Task, TaskWrite, TemplateWrite, User, WorkArea, WorkAreaWrite,
+  ContactTrend, ContactTrendCount, ContactTrendWrite, Employee, EmployeeWrite, EscalationContact, EscalationContactWrite, FollowUp, FollowUpWrite, Incident, IncidentWrite, KpiEntry, KpiEntryWrite, LanguageLevel, LeoApi, Note, NoteQuery, NoteTag, NoteWrite,
+  OnboardingItem, OnboardingItemWrite, OnboardingTemplateItem, QuickCapture, QuickCaptureTarget, ResponseTemplate, ResponseTemplateWrite,
+  Shift, ShiftTemplate, ShiftWrite, SkillLevel, Task, TaskWrite, TeamPulse, TeamPulseMood, TemplateWrite, User, WorkArea, WorkAreaWrite,
 } from "./types";
+import { isTeamPulseMood, pulseOnDate } from "../lib/teamPulse";
 import { normalizeBirthday, parseBirthday } from "../lib/celebrations";
 import { coachingFollowUpTitle, normalizeRubric } from "../lib/coaching";
 import { cloneOnboardingTemplate, DEFAULT_ONBOARDING_TEMPLATE, seedOnboardingItems, sortOnboardingItems } from "../lib/onboarding";
@@ -78,6 +79,11 @@ type Overlay = {
   onboardingTemplate: OnboardingTemplateItem[];
   incidents: Incident[];
   breaks: BreakSlot[];
+  quickCaptures: QuickCapture[];
+  teamPulses: TeamPulse[];
+  contactTrends: ContactTrend[];
+  contactTrendCounts: ContactTrendCount[];
+  escalationContacts: EscalationContact[];
 };
 
 function emptyOverlay(): Overlay {
@@ -99,6 +105,11 @@ function emptyOverlay(): Overlay {
     onboardingTemplate: cloneOnboardingTemplate(DEFAULT_ONBOARDING_TEMPLATE),
     incidents: [],
     breaks: [],
+    quickCaptures: [],
+    teamPulses: [],
+    contactTrends: [],
+    contactTrendCounts: [],
+    escalationContacts: [],
   };
 }
 
@@ -128,6 +139,11 @@ function readOverlay(): Overlay {
     raw.onboardingTemplate ??= cloneOnboardingTemplate(DEFAULT_ONBOARDING_TEMPLATE);
     raw.incidents ??= [];
     raw.breaks ??= [];
+    raw.quickCaptures ??= [];
+    raw.teamPulses ??= [];
+    raw.contactTrends ??= [];
+    raw.contactTrendCounts ??= [];
+    raw.escalationContacts ??= [];
     raw.followUps = raw.followUps.map((row) => ({ ...row, vip: row.vip === true }));
     return raw;
   } catch {
@@ -1001,6 +1017,174 @@ export function createRemoteApi(): LeoApi {
       const before = overlay.breaks.length;
       overlay.breaks = overlay.breaks.filter((row) => row.id !== id);
       if (overlay.breaks.length === before) missing("Rasten");
+      writeOverlay(overlay);
+    }),
+
+    quickCaptures: () => exclusive(async () => readOverlay().quickCaptures.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt))),
+    createQuickCapture: (text) => exclusive(async () => {
+      const overlay = readOverlay();
+      const value = text.trim();
+      if (!value) invalid("Skriv något att spara", { text: "Obligatoriskt" });
+      const row: QuickCapture = { id: crypto.randomUUID(), text: value, createdAt: new Date().toISOString(), status: "inbox", convertedTo: null };
+      overlay.quickCaptures.push(row);
+      writeOverlay(overlay);
+      return row;
+    }),
+    convertQuickCapture: (id, convertedTo: { type: QuickCaptureTarget; id: string }) => exclusive(async () => {
+      const overlay = readOverlay();
+      const row = overlay.quickCaptures.find((item) => item.id === id);
+      if (!row) missing("Snabbfångsten");
+      row.status = "converted";
+      row.convertedTo = convertedTo;
+      writeOverlay(overlay);
+      return row;
+    }),
+    dismissQuickCapture: (id) => exclusive(async () => {
+      const overlay = readOverlay();
+      const row = overlay.quickCaptures.find((item) => item.id === id);
+      if (!row) missing("Snabbfångsten");
+      row.status = "dismissed";
+      row.convertedTo = null;
+      writeOverlay(overlay);
+      return row;
+    }),
+    restoreQuickCapture: (id) => exclusive(async () => {
+      const overlay = readOverlay();
+      const row = overlay.quickCaptures.find((item) => item.id === id);
+      if (!row) missing("Snabbfångsten");
+      row.status = "inbox";
+      row.convertedTo = null;
+      writeOverlay(overlay);
+      return row;
+    }),
+
+    teamPulses: () => exclusive(async () => readOverlay().teamPulses.slice().sort((a, b) => a.date.localeCompare(b.date))),
+    teamPulse: (date) => exclusive(async () => pulseOnDate(readOverlay().teamPulses, date ?? stockholmToday())),
+    upsertTeamPulse: (date, mood: TeamPulseMood | null, note) => exclusive(async () => {
+      const overlay = readOverlay();
+      overlay.teamPulses = overlay.teamPulses.filter((row) => row.date !== date);
+      if (mood == null) {
+        writeOverlay(overlay);
+        return null;
+      }
+      if (!isTeamPulseMood(mood)) invalid("Ogiltig team-puls", { mood: "Ogiltig team-puls" });
+      const trimmed = typeof note === "string" ? note.trim() : "";
+      const row: TeamPulse = { id: crypto.randomUUID(), date, mood, updatedAt: new Date().toISOString(), ...(trimmed ? { note: trimmed } : {}) };
+      overlay.teamPulses.push(row);
+      writeOverlay(overlay);
+      return row;
+    }),
+
+    contactTrends: () => exclusive(async () => readOverlay().contactTrends.slice().sort((a, b) => a.sortOrder - b.sortOrder || a.label.localeCompare(b.label, "sv"))),
+    createContactTrend: (body: ContactTrendWrite) => exclusive(async () => {
+      const overlay = readOverlay();
+      const label = body.label?.trim() ?? "";
+      if (!label) invalid("Skriv en kundtrend", { label: "Obligatoriskt" });
+      requireArea(overlay, body.workAreaId);
+      const stamp = new Date().toISOString();
+      const row: ContactTrend = {
+        id: crypto.randomUUID(),
+        label,
+        workAreaId: body.workAreaId ?? null,
+        archived: false,
+        sortOrder: body.sortOrder ?? overlay.contactTrends.reduce((max, item) => Math.max(max, item.sortOrder), -1) + 1,
+        createdAt: stamp,
+        updatedAt: stamp,
+      };
+      overlay.contactTrends.push(row);
+      writeOverlay(overlay);
+      return row;
+    }),
+    patchContactTrend: (id, body) => exclusive(async () => {
+      const overlay = readOverlay();
+      const row = overlay.contactTrends.find((item) => item.id === id);
+      if (!row) missing("Kundtrenden");
+      if (body.label !== undefined) {
+        const label = body.label.trim();
+        if (!label) invalid("Skriv en kundtrend", { label: "Obligatoriskt" });
+        row.label = label;
+      }
+      if (body.workAreaId !== undefined) {
+        requireArea(overlay, body.workAreaId);
+        row.workAreaId = body.workAreaId;
+      }
+      if (body.archived !== undefined) row.archived = body.archived;
+      if (body.sortOrder !== undefined) row.sortOrder = body.sortOrder;
+      row.updatedAt = new Date().toISOString();
+      writeOverlay(overlay);
+      return row;
+    }),
+    contactTrendCounts: (weekStart) => exclusive(async () => readOverlay().contactTrendCounts.filter((row) => !weekStart || row.weekStart === weekStart)),
+    bumpContactTrend: (trendId, weekStart, delta) => exclusive(async () => {
+      const overlay = readOverlay();
+      if (!overlay.contactTrends.some((row) => row.id === trendId)) missing("Kundtrenden");
+      if (!Number.isInteger(delta) || delta === 0) invalid("Ogiltig ändring", { delta: "Ogiltig ändring" });
+      const existing = overlay.contactTrendCounts.find((row) => row.trendId === trendId && row.weekStart === weekStart);
+      const count = Math.max(0, (existing?.count ?? 0) + delta);
+      if (existing) existing.count = count;
+      else overlay.contactTrendCounts.push({ trendId, weekStart, count });
+      writeOverlay(overlay);
+      return { trendId, weekStart, count };
+    }),
+    resetContactTrendWeek: (weekStart) => exclusive(async () => {
+      const overlay = readOverlay();
+      overlay.contactTrendCounts = overlay.contactTrendCounts.filter((row) => row.weekStart !== weekStart);
+      writeOverlay(overlay);
+    }),
+
+    escalationContacts: () => exclusive(async () => readOverlay().escalationContacts.slice().sort((a, b) => a.sortOrder - b.sortOrder || a.name.localeCompare(b.name, "sv"))),
+    createEscalationContact: (body: EscalationContactWrite) => exclusive(async () => {
+      const overlay = readOverlay();
+      const name = body.name?.trim() ?? "";
+      const contact = body.contact?.trim() ?? "";
+      if (!name) invalid("Skriv ett namn", { name: "Obligatoriskt" });
+      if (!contact) invalid("Skriv en kontaktuppgift", { contact: "Obligatoriskt" });
+      const stamp = new Date().toISOString();
+      const notes = body.notes?.trim();
+      const row: EscalationContact = {
+        id: crypto.randomUUID(),
+        name,
+        area: body.area?.trim() || "Teknik",
+        contact,
+        ...(notes ? { notes } : {}),
+        sortOrder: body.sortOrder ?? overlay.escalationContacts.reduce((max, item) => Math.max(max, item.sortOrder), -1) + 1,
+        createdAt: stamp,
+        updatedAt: stamp,
+      };
+      overlay.escalationContacts.push(row);
+      writeOverlay(overlay);
+      return row;
+    }),
+    patchEscalationContact: (id, body) => exclusive(async () => {
+      const overlay = readOverlay();
+      const row = overlay.escalationContacts.find((item) => item.id === id);
+      if (!row) missing("Kontakten");
+      if (body.name !== undefined) {
+        const name = body.name.trim();
+        if (!name) invalid("Skriv ett namn", { name: "Obligatoriskt" });
+        row.name = name;
+      }
+      if (body.area !== undefined) row.area = body.area.trim() || "Teknik";
+      if (body.contact !== undefined) {
+        const contact = body.contact.trim();
+        if (!contact) invalid("Skriv en kontaktuppgift", { contact: "Obligatoriskt" });
+        row.contact = contact;
+      }
+      if (body.notes !== undefined) {
+        const notes = body.notes.trim();
+        if (notes) row.notes = notes;
+        else delete row.notes;
+      }
+      if (body.sortOrder !== undefined) row.sortOrder = body.sortOrder;
+      row.updatedAt = new Date().toISOString();
+      writeOverlay(overlay);
+      return row;
+    }),
+    deleteEscalationContact: (id) => exclusive(async () => {
+      const overlay = readOverlay();
+      const before = overlay.escalationContacts.length;
+      overlay.escalationContacts = overlay.escalationContacts.filter((row) => row.id !== id);
+      if (overlay.escalationContacts.length === before) missing("Kontakten");
       writeOverlay(overlay);
     }),
   };
