@@ -5,6 +5,7 @@ import { AppProvider, useApp, type QuickTab, type SheetState } from "./app/conte
 import { href, isTabRoute, parentOf, parseRoute, tabOf, type Route } from "./app/router";
 import { Icon } from "./components/Icons";
 import { OfflineBanner, Segmented, Sheet } from "./components/Ui";
+import { BreakForm, BreaksSheet, CoverageSheet, IncidentForm } from "./screens/Drop3Screens";
 import { FollowUpsScreen } from "./screens/FollowUpsScreen";
 import {
   AbsenceForm, AccountForm, CoachingForm, CoachingSessionForm, EmployeeForm, FollowUpForm, KpiForm, NoteQuickForm, OnboardingEditorForm, OnboardingTemplateForm, ResponseTemplateForm, ShiftForm, TaskForm, TemplateForm, WorkAreaForm,
@@ -14,7 +15,7 @@ import { SearchOverlay } from "./screens/SearchOverlay";
 import { EmployeeScreen, PresetsScreen, TeamScreen } from "./screens/TeamScreens";
 import { TodayScreen } from "./screens/TodayScreen";
 import { downloadIcs, weekCalendarIcs } from "./lib/ics";
-import { addDays, mondayOf, stockholmToday } from "./lib/time";
+import { addDays, formatDay, mondayOf, stockholmToday } from "./lib/time";
 import { t, type StringKey } from "./strings";
 
 export function App() {
@@ -255,6 +256,7 @@ function Screen() {
 }
 
 function SheetHost({ sheet, onClose, onLogout }: { sheet: SheetState; onClose: () => void; onLogout: () => void }) {
+  const { openSheet } = useApp();
   if (sheet.kind === "quick") {
     return (
       <Sheet title={t("quickAdd.title")} onClose={onClose}>
@@ -338,6 +340,22 @@ function SheetHost({ sheet, onClose, onLogout }: { sheet: SheetState; onClose: (
         <ResponseTemplateForm template={sheet.template} onDone={onClose} />
       </Sheet>
     );
+  }
+  if (sheet.kind === "incident") {
+    return (
+      <Sheet title={sheet.incident ? t("incident.edit") : t("incident.logTitle")} onClose={onClose}>
+        <IncidentForm incident={sheet.incident} onDone={onClose} />
+      </Sheet>
+    );
+  }
+  if (sheet.kind === "breaks") {
+    return <Sheet title={t("breaks.title", { day: formatDay(sheet.date) })} onClose={onClose}><BreaksSheet date={sheet.date} onClose={onClose} /></Sheet>;
+  }
+  if (sheet.kind === "break") {
+    return <Sheet title={sheet.slot ? t("common.edit") : t("breaks.add").replace(/^\+\s*/, "")} onClose={onClose}><BreakForm date={sheet.date} slot={sheet.slot} employeeId={sheet.employeeId} onDone={() => openSheet({ kind: "breaks", date: sheet.date })} /></Sheet>;
+  }
+  if (sheet.kind === "coverage") {
+    return <Sheet title={t("skills.coverage")} onClose={onClose}><CoverageSheet areaId={sheet.areaId} date={sheet.date} /></Sheet>;
   }
   if (sheet.kind === "account") return <Sheet title={t("account.title")} onClose={onClose}><AccountForm onLoggedOut={onLogout} /></Sheet>;
   if (sheet.kind === "backup") return <Sheet title={t("backup.title")} onClose={onClose}><BackupPanel onClose={onClose} /></Sheet>;

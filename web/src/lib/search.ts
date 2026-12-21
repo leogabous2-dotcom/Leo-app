@@ -1,7 +1,7 @@
-import type { CoachingSession, Employee, FollowUp, Note, ResponseTemplate, Task, WorkArea } from "../api/types";
+import type { CoachingSession, Employee, FollowUp, Incident, Note, ResponseTemplate, Task, WorkArea } from "../api/types";
 import { coachingSessionKindLabel } from "./coaching";
 
-export type SearchGroupId = "employees" | "followUps" | "tasks" | "notes" | "coaching" | "templates" | "areas";
+export type SearchGroupId = "employees" | "followUps" | "incidents" | "tasks" | "notes" | "coaching" | "templates" | "areas";
 
 export type SearchHit = {
   id: string;
@@ -19,6 +19,7 @@ export type SearchGroup = {
 export const SEARCH_GROUP_ORDER: { id: SearchGroupId; label: string }[] = [
   { id: "employees", label: "Medarbetare" },
   { id: "followUps", label: "Uppföljningar" },
+  { id: "incidents", label: "Driftstörningar" },
   { id: "tasks", label: "Uppgifter" },
   { id: "notes", label: "Anteckningar" },
   { id: "coaching", label: "Coaching" },
@@ -44,6 +45,7 @@ function hit(group: SearchGroupId, id: string, title: string, subtitle: string):
 export function searchApp(query: string, data: {
   employees: Employee[];
   followUps: FollowUp[];
+  incidents?: Incident[];
   tasks: Task[];
   notes: Note[];
   coachingSessions?: CoachingSession[];
@@ -63,6 +65,11 @@ export function searchApp(query: string, data: {
     `${row.title} ${row.caseId ?? ""}`,
     q,
   )).map((row) => hit("followUps", row.id, row.title, row.caseId ? `#${row.caseId}` : ""));
+
+  const incidents = (data.incidents ?? []).filter((row) => matchesQuery(
+    `${row.title} ${row.workaround} ${row.ticketId ?? ""}`,
+    q,
+  )).map((row) => hit("incidents", row.id, row.title, row.ticketId ? `#${row.ticketId}` : row.workaround));
 
   const tasks = data.tasks.filter((row) => matchesQuery(
     `${row.title} ${row.description ?? ""}`,
@@ -89,7 +96,7 @@ export function searchApp(query: string, data: {
     .map((row) => hit("areas", row.id, row.name, ""));
 
   const grouped: Record<SearchGroupId, SearchHit[]> = {
-    employees, followUps, tasks, notes, coaching, templates, areas,
+    employees, followUps, incidents, tasks, notes, coaching, templates, areas,
   };
 
   return SEARCH_GROUP_ORDER

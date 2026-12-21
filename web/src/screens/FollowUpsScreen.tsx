@@ -6,9 +6,10 @@ import { useLoad } from "../app/useLoad";
 import { Icon } from "../components/Icons";
 import { EmptyState, LoadGate, SearchButton, Segmented } from "../components/Ui";
 import { downloadIcs, followUpIcs } from "../lib/ics";
-import { caseChip, isFollowUpOverdue } from "../lib/service";
+import { caseChip, isFollowUpOverdue, isVipFollowUp } from "../lib/service";
 import { formatDay, formatHm, localDate, stockholmToday } from "../lib/time";
 import { t } from "../strings";
+import { IncidentLog } from "./Drop3Screens";
 import { followTagLabel } from "./forms";
 
 const TAGS: FollowUpTag[] = ["escalation", "callback", "one_on_one", "handover"];
@@ -59,7 +60,7 @@ export function FollowUpCard({ item, employees, areas }: { item: FollowUp; emplo
   }
 
   return (
-    <article className="card follow">
+    <article className={item.vip && !done ? "card follow vip" : "card follow"}>
       <div className="spread">
         <button
           type="button"
@@ -73,6 +74,7 @@ export function FollowUpCard({ item, employees, areas }: { item: FollowUp; emplo
         <button type="button" className="task-open grow" onClick={() => openSheet({ kind: "followup", followUp: item })}>
           <span className={done ? "task-title done-title" : "task-title"}>{item.title}</span>
           <span className="task-meta">
+            {item.vip && !done ? <span className="badge vip-badge">{t("follow.vip")}</span> : null}
             {item.caseId ? <span className="badge">{caseChip(item.caseId)}</span> : null}
             <span>{followWhen(item, today)}</span>
             {item.tag ? <span className="badge">{followTagLabel(item.tag)}</span> : null}
@@ -90,6 +92,13 @@ export function FollowUpCard({ item, employees, areas }: { item: FollowUp; emplo
           <button type="button" className="chip" onClick={() => void snooze("hour")}>{t("follow.snoozeHour")}</button>
           <button type="button" className="chip" onClick={() => void snooze("tomorrow_9")}>{t("follow.snoozeTomorrow")}</button>
           <button type="button" className="chip" onClick={() => void snooze("next_week")}>{t("follow.snoozeWeek")}</button>
+          <button
+            type="button"
+            className="chip"
+            onClick={() => { void api.patchFollowUp(item.id, { vip: !item.vip }).then(bump).catch((err) => toast(errorText(err))); }}
+          >
+            {item.vip ? t("follow.unmarkVip") : t("follow.markVip")}
+          </button>
         </div>
       ) : null}
     </article>
@@ -97,14 +106,16 @@ export function FollowUpCard({ item, employees, areas }: { item: FollowUp; emplo
 }
 
 export function FollowUpsScreen() {
-  const { epoch, openSearch } = useApp();
+  const { epoch, openSearch, route, navigate } = useApp();
+  const view = route.name === "followups" && route.view === "incidents" ? "incidents" : "followups";
   const load = useLoad(async () => {
-    const [followUps, employees, areas] = await Promise.all([
+    const [followUps, employees, areas, incidents] = await Promise.all([
       api.followUps(),
       api.employees(),
       api.workAreas(),
+      api.incidents(),
     ]);
-    return { followUps, employees, areas };
+    return { followUps, employees, areas, incidents };
   }, [epoch]);
   const [status, setStatus] = useState<"active" | "overdue" | "done">("active");
   const [tag, setTag] = useState<FollowUpTag | "">("");
@@ -112,7 +123,7 @@ export function FollowUpsScreen() {
 
   return (
     <LoadGate load={load}>
-      {({ followUps, employees, areas }) => {
+      {({ followUps, employees, areas, incidents }) => {
         const visible = followUps.filter((item) => {
           if (tag && item.tag !== tag) return false;
           if (status === "done") return item.done;
@@ -121,19 +132,36 @@ export function FollowUpsScreen() {
           return true;
         }).sort((a, b) => {
           if (status === "done") return (b.completedAt ?? "").localeCompare(a.completedAt ?? "");
+          const vip = Number(!isVipFollowUp(a)) - Number(!isVipFollowUp(b));
+          if (vip) return vip;
           const over = Number(!isFollowUpOverdue(a, today)) - Number(!isFollowUpOverdue(b, today));
           if (over) return over;
           return a.remindAt.localeCompare(b.remindAt);
         });
+        const vipRows = visible.filter((item) => isVipFollowUp(item));
+        const overdueRows = visible.filter((item) => !isVipFollowUp(item) && isFollowUpOverdue(item, today));
+        const restRows = visible.filter((item) => !isVipFollowUp(item) && !isFollowUpOverdue(item, today));
         return (
           <div className="pad stack">
             <header className="header" style={{ margin: "0 -16px" }}>
               <div>
                 <h1 className="title">{t("follow.title")}</h1>
-                <p className="muted" style={{ margin: "2px 0 0" }}>{visible.length}</p>
+                <p className="muted" style={{ margin: "2px 0 0" }}>{view === "incidents" ? incidents.length : visible.length}</p>
               </div>
               <SearchButton onClick={openSearch} />
             </header>
+            <Segmented
+              dense
+              label={t("follow.title")}
+              value={view}
+              onChange={(next) => navigate({ name: "followups", view: next === "incidents" ? "incidents" : undefined }, "replace")}
+              options={[
+                { value: "followups", label: t("follow.segment.followups") },
+                { value: "incidents", label: t("follow.segment.incidents") },
+              ]}
+            />
+            {view === "incidents" ? <IncidentLog incidents={incidents} areas={areas} focusId={route.name === "followups" ? route.incidentId : undefined} /> : (
+            <>
             <Segmented
               dense
               label={t("follow.title")}
@@ -153,10 +181,30 @@ export function FollowUpsScreen() {
             </div>
             {visible.length === 0 ? (
               <EmptyState icon={<Icon name="followups" />} title={t("follow.empty")} />
+            ) : status === "active" ? (
+              <>
+                {vipRows.length ? (
+                  <>
+                    <h2 className="section-label">{t("follow.group.vip")}</h2>
+                    <div className="list">{vipRows.map((item) => <FollowUpCard key={item.id} item={item} employees={employees} areas={areas} />)}</div>
+                  </>
+                ) : null}
+                {overdueRows.length ? (
+                  <>
+                    <h2 className="section-label">{t("follow.group.overdue")}</h2>
+                    <div className="list">{overdueRows.map((item) => <FollowUpCard key={item.id} item={item} employees={employees} areas={areas} />)}</div>
+                  </>
+                ) : null}
+                {restRows.length ? (
+                  <div className="list">{restRows.map((item) => <FollowUpCard key={item.id} item={item} employees={employees} areas={areas} />)}</div>
+                ) : null}
+              </>
             ) : (
               <div className="list">
                 {visible.map((item) => <FollowUpCard key={item.id} item={item} employees={employees} areas={areas} />)}
               </div>
+            )}
+            </>
             )}
           </div>
         );

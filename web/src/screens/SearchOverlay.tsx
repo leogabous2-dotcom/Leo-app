@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, errorText } from "../api/client";
-import type { CoachingSession, Employee, FollowUp, Note, ResponseTemplate, Task, WorkArea } from "../api/types";
+import type { CoachingSession, Employee, FollowUp, Incident, Note, ResponseTemplate, Task, WorkArea } from "../api/types";
 import { useApp } from "../app/context";
 import { copyText } from "../lib/clipboard";
 import { searchApp, type SearchHit } from "../lib/search";
@@ -15,6 +15,7 @@ export function SearchOverlay({ onClose }: { onClose: () => void }) {
   const [data, setData] = useState<{
     employees: Employee[];
     followUps: FollowUp[];
+    incidents: Incident[];
     tasks: Task[];
     notes: Note[];
     coachingSessions: CoachingSession[];
@@ -27,13 +28,14 @@ export function SearchOverlay({ onClose }: { onClose: () => void }) {
     Promise.all([
       api.employees(),
       api.followUps(),
+      api.incidents(),
       api.tasks(),
       api.notes(),
       api.coachingSessions(),
       api.responseTemplates(),
       api.workAreas(),
-    ]).then(([employees, followUps, tasks, notes, coachingSessions, templates, areas]) => {
-      setData({ employees, followUps, tasks, notes, coachingSessions, templates, areas });
+    ]).then(([employees, followUps, incidents, tasks, notes, coachingSessions, templates, areas]) => {
+      setData({ employees, followUps, incidents, tasks, notes, coachingSessions, templates, areas });
     }).catch((err) => toast(errorText(err, t("state.loadError"))));
   }, [toast]);
 
@@ -61,6 +63,11 @@ export function SearchOverlay({ onClose }: { onClose: () => void }) {
     if (hit.group === "employees") {
       onClose();
       navigate({ name: "employee", id: hit.id });
+      return;
+    }
+    if (hit.group === "incidents") {
+      onClose();
+      navigate({ name: "followups", view: "incidents", incidentId: hit.id });
       return;
     }
     if (hit.group === "followUps") {

@@ -213,6 +213,7 @@ export function FollowUpForm({ followUp, employeeId, onDone }: { followUp?: Foll
   const [repeat, setRepeat] = useState<FollowUpRepeat>(followUp?.repeat ?? "none");
   const [tag, setTag] = useState<FollowUpTag | "">(followUp?.tag ?? "");
   const [caseId, setCaseId] = useState(followUp?.caseId ?? "");
+  const [vip, setVip] = useState(followUp?.vip === true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
 
@@ -230,6 +231,7 @@ export function FollowUpForm({ followUp, employeeId, onDone }: { followUp?: Foll
       repeat,
       tag: tag || null,
       caseId: caseId.trim() || null,
+      vip,
     };
     try {
       if (followUp) await api.patchFollowUp(followUp.id, body);
@@ -265,6 +267,7 @@ export function FollowUpForm({ followUp, employeeId, onDone }: { followUp?: Foll
         {t("follow.field.case")}
         <input className="field" inputMode="text" value={caseId} placeholder={t("follow.caseHint")} onChange={(e) => setCaseId(e.target.value)} />
       </label>
+      <Switch checked={vip} onChange={setVip} label={t("follow.vipToggle")} />
       <label className="block">
         {t("follow.field.agent")}
         <select className="select" value={agent} onChange={(e) => setAgent(e.target.value)}>

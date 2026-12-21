@@ -9,21 +9,24 @@ import { celebrationsFor } from "../lib/celebrations";
 import { compareTasks, isOverdue, onTodayList } from "../lib/tasks";
 import { formatDay, formatHm, localDate, stockholmToday } from "../lib/time";
 import { t } from "../strings";
+import { IncidentBanner, StaffingCard } from "./Drop3Screens";
 import { FollowUpCard } from "./FollowUpsScreen";
-import { absenceLabel } from "./forms";
 
 export function TodayScreen() {
   const { route, navigate, epoch, bump, toast, openSheet, openSearch } = useApp();
   const date = route.name === "today" ? route.date : stockholmToday();
   const load = useLoad(async () => {
-    const [board, tasks, employees, areas, checklist] = await Promise.all([
+    const [board, tasks, employees, areas, checklist, incidents, breaks, shifts] = await Promise.all([
       api.today(date),
       api.tasks(),
       api.employees(),
       api.workAreas(),
       api.checklist(date),
+      api.incidents(),
+      api.breaks({ date }),
+      api.shifts({ from: date, to: date }),
     ]);
-    return { board, tasks, employees, areas, checklist };
+    return { board, tasks, employees, areas, checklist, incidents, breaks, shifts };
   }, [date, epoch]);
   const [segment, setSegment] = useState<"today" | "all">("today");
 
@@ -47,7 +50,7 @@ export function TodayScreen() {
 
   return (
     <LoadGate load={load}>
-      {({ board, tasks, employees, areas, checklist }) => {
+      {({ board, tasks, employees, areas, checklist, incidents, breaks, shifts }) => {
         const people = new Map(employees.map((employee) => [employee.id, employee]));
         const visible = (segment === "today" ? tasks.filter((task) => onTodayList(task, date)) : tasks)
           .slice()
@@ -71,6 +74,8 @@ export function TodayScreen() {
               </div>
             </header>
 
+            <IncidentBanner incidents={incidents} areas={areas} />
+
             {(() => {
               const celebrations = celebrationsFor(employees, date);
               if (celebrations.length === 0) return null;
@@ -90,37 +95,7 @@ export function TodayScreen() {
               </div>
             )}
 
-            <h2 className="section-label">{t("today.areas")}</h2>
-            <div className="banner in" role="status">
-              <strong>{t("today.absence")}</strong>
-              {board.absences.length === 0 ? <span className="muted">{t("today.absenceNone")}</span> : (
-                <div className="pill-row">
-                  {board.absences.map((absence) => (
-                    <span key={absence.id} className="badge">{people.get(absence.employeeId)?.name ?? "Agent"} · {absenceLabel(absence.kind)}</span>
-                  ))}
-                </div>
-              )}
-            </div>
-            <div className="list" style={{ marginTop: 8 }}>
-              {board.areas.length === 0 ? <p className="muted">{t("today.areasEmpty")}</p> : board.areas.map((row) => {
-                const present = row.people.filter((person) => !person.absent);
-                const away = row.people.filter((person) => person.absent);
-                return (
-                  <article key={row.area.id || "none"} className="card area-card">
-                    <div className="spread">
-                      <strong>{row.area.name}</strong>
-                      {row.understaffed ? <span className="badge high">{t("today.understaffed")}</span> : null}
-                    </div>
-                    <p className="muted" style={{ margin: 0 }}>
-                      {row.area.minStaff > 0 ? t("today.coverage", { n: row.assignedCount, min: row.area.minStaff }) : null}
-                      {row.area.minStaff > 0 ? " · " : ""}
-                      {present.length ? present.map((person) => `${person.employee.name}${person.late ? ` (${t("absence.late")})` : ""}`).join(", ") : t("today.noOne")}
-                      {away.length ? ` · ${away.map((person) => `${person.employee.name} (${t("today.absentMark")})`).join(", ")}` : ""}
-                    </p>
-                  </article>
-                );
-              })}
-            </div>
+            <StaffingCard date={date} areas={board.areas} employees={employees} shifts={shifts} absences={board.absences} breaks={breaks} />
 
             <div className="spread" style={{ marginTop: 8 }}>
               <h2 className="section-label" style={{ margin: 0 }}>{t("today.tasks")}</h2>

@@ -4,14 +4,14 @@ import { mondayOf, stockholmToday } from "../lib/time";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const NOTE_TAGS = new Set<NoteTag>(["one_on_one", "coaching", "escalation", "handover"]);
 
-export type TeamView = "agents" | "areas" | "week" | "absences";
+export type TeamView = "agents" | "areas" | "week" | "absences" | "skills";
 
 export type Route =
   | { name: "today"; date: string }
   | { name: "team"; view: TeamView; monday: string }
   | { name: "employee"; id: string }
   | { name: "presets" }
-  | { name: "followups" }
+  | { name: "followups"; view?: "followups" | "incidents"; incidentId?: string }
   | { name: "notes"; employeeId?: string; workAreaId?: string; tag?: NoteTag; view?: "notes" | "replies" }
   | { name: "note"; id: string; employeeId?: string; workAreaId?: string; tag?: NoteTag };
 
@@ -38,6 +38,7 @@ function teamView(value: string | null): TeamView {
   if (value === "omraden") return "areas";
   if (value === "schema") return "week";
   if (value === "franvaro") return "absences";
+  if (value === "kompetens") return "skills";
   return "agents";
 }
 
@@ -56,7 +57,13 @@ export function parseRoute(pathname: string, search = "", now = new Date(), base
     if (parts[1] && UUID.test(parts[1])) return { name: "employee", id: parts[1] };
     return { name: "team", view: teamView(params.get("vy")), monday };
   }
-  if (head === "uppfoljningar") return { name: "followups" };
+  if (head === "uppfoljningar") {
+    return {
+      name: "followups",
+      ...(params.get("vy") === "driftlogg" ? { view: "incidents" as const } : {}),
+      ...(params.get("storning") ? { incidentId: params.get("storning") ?? undefined } : {}),
+    };
+  }
   if (head === "anteckningar") {
     const link = { ...(employeeId ? { employeeId } : {}), ...(workAreaId ? { workAreaId } : {}), ...(tag ? { tag } : {}) };
     if (parts[1] === "ny") return { name: "note", id: "new", ...link };
@@ -89,6 +96,7 @@ function hrefPath(route: Route, now: Date): string {
       if (route.view === "week") return `/team?vy=schema&vecka=${route.monday}`;
       if (route.view === "areas") return "/team?vy=omraden";
       if (route.view === "absences") return "/team?vy=franvaro";
+      if (route.view === "skills") return "/team?vy=kompetens";
       return "/team";
     }
     case "employee":
@@ -96,7 +104,10 @@ function hrefPath(route: Route, now: Date): string {
     case "presets":
       return "/team/passmallar";
     case "followups":
-      return "/uppfoljningar";
+      return "/uppfoljningar" + q({
+        vy: route.view === "incidents" ? "driftlogg" : undefined,
+        storning: route.incidentId,
+      });
     case "notes":
       return "/anteckningar" + q({
         anstalld: route.employeeId,

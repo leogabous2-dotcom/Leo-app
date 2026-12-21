@@ -1,9 +1,9 @@
 import { ApiError } from "./errors";
 import type {
-  Absence, AbsenceKind, AbsenceWrite, ChecklistState, ChecklistTemplateId, CoachingEntry, CoachingKind, CoachingRubric, CoachingSession,
+  Absence, AbsenceKind, AbsenceWrite, BreakKind, BreakSlot, BreakWrite, ChecklistState, ChecklistTemplateId, CoachingEntry, CoachingKind, CoachingRubric, CoachingSession,
   CoachingSessionKind, CoachingSessionWrite, CoachingWrite, Employee, EmployeeWrite, FollowUp, FollowUpRepeat, FollowUpTag, FollowUpWrite,
-  KpiEntry, KpiEntryWrite, LeoApi, Note, NoteQuery, NoteTag, NoteWrite, OnboardingItem, OnboardingItemWrite, OnboardingTemplateItem,
-  ResponseTemplate, ResponseTemplateWrite, RubricScore, Shift, ShiftTemplate, ShiftWrite, SnoozeKind, Task, TaskPriority, TaskStatus, TaskWrite, TemplateWrite, User, WorkArea, WorkAreaWrite,
+  Incident, IncidentWrite, KpiEntry, KpiEntryWrite, LanguageLevel, LeoApi, Note, NoteQuery, NoteTag, NoteWrite, OnboardingItem, OnboardingItemWrite, OnboardingTemplateItem,
+  ResponseTemplate, ResponseTemplateWrite, RubricScore, Shift, ShiftTemplate, ShiftWrite, SkillLevel, SnoozeKind, Task, TaskPriority, TaskStatus, TaskWrite, TemplateWrite, User, WorkArea, WorkAreaWrite,
 } from "./types";
 import { normalizeBirthday, parseBirthday } from "../lib/celebrations";
 import { coachingFollowUpTitle, normalizeRubric } from "../lib/coaching";
@@ -12,6 +12,7 @@ import {
   SEEDED_AREAS, absencesOn, buildCoverage, bumpedOneOnOne, checklistDay, emptyChecklist, followUpsForToday, handoverSummary,
   isChecklistItem, nextRemindAt, normalizeCaseId, oneOnOneView, reminderDue, shiftCoversDate, snoozeRemindAt, tasksForDate, withEnabled, withTick,
 } from "../lib/service";
+import { isSkillLevelValue, migrateLanguagesFromSkills, normalizeLanguageName } from "../lib/skills";
 import { addDays, localDate, stockholmDateTime, stockholmToday } from "../lib/time";
 
 export const LOCAL_STORAGE_KEY = "leo.local.v2";
@@ -42,6 +43,8 @@ const FOLLOW_TAGS = new Set<FollowUpTag>(["escalation", "callback", "one_on_one"
 const NOTE_TAGS = new Set<NoteTag>(["one_on_one", "coaching", "escalation", "handover"]);
 const PRIORITIES = new Set<TaskPriority>(["low", "normal", "high"]);
 const STATUSES = new Set<TaskStatus>(["todo", "in_progress", "done"]);
+const BREAK_KINDS = new Set<BreakKind>(["break", "lunch"]);
+const HM = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 export interface KeyValueStorage {
   getItem(key: string): string | null;
@@ -53,6 +56,7 @@ type StoredEmployee = Omit<Employee, "daysSinceLastOneOnOne" | "oneOnOneOverdue"
 
 type Db = {
   version: 2;
+  schemaVersion: 3;
   user: User;
   employees: StoredEmployee[];
   workAreas: WorkArea[];
@@ -69,6 +73,8 @@ type Db = {
   kpiEntries: KpiEntry[];
   onboardingItems: OnboardingItem[];
   onboardingTemplate: OnboardingTemplateItem[];
+  incidents: Incident[];
+  breaks: BreakSlot[];
 };
 
 function cmp(a: string, b: string): number {
@@ -133,6 +139,12 @@ function assertDateOnly(v: string, field: string): string {
 function normTime(v: string, field: string): string {
   if (!TIME.test(v)) invalid("Förväntade HH:MM eller HH:MM:SS", { [field]: "Förväntade HH:MM eller HH:MM:SS" });
   return v.length === 5 ? `${v}:00` : v;
+}
+
+function hmClock(v: string, field: string): string {
+  const clock = v.slice(0, 5);
+  if (!HM.test(clock)) invalid("Förväntade HH:MM", { [field]: "Förväntade HH:MM" });
+  return clock;
 }
 
 function instantIso(v: string, field: string): string {
@@ -229,7 +241,7 @@ function badBackup(): never {
 
 export function parseBackup(raw: unknown): Db {
   try {
-    if (!isRecord(raw) || raw.version !== 2) badBackup();
+    if (!isRecord(raw) || (raw.version !== 2 && raw.schemaVersion !== 3 && raw.version !== 3)) badBackup();
     const userRaw = raw.user;
     if (!isRecord(userRaw) || !reqString(userRaw.id) || typeof userRaw.name !== "string") badBackup();
     const user: User = {
@@ -256,6 +268,8 @@ export function parseBackup(raw: unknown): Db {
         skills: typeof row.skills === "string" ? row.skills : "",
         goals: typeof row.goals === "string" ? row.goals : "",
         workAreaIds: stringList(row.workAreaIds),
+        skillLevels: parseSkillLevels(row.skillLevels),
+        languageLevels: parseLanguageLevels(row.languageLevels, typeof row.skills === "string" ? row.skills : ""),
         lastOneOnOneOn: typeof row.lastOneOnOneOn === "string" ? row.lastOneOnOneOn : null,
         oneOnOneIntervalDays: typeof row.oneOnOneIntervalDays === "number" && row.oneOnOneIntervalDays > 0 ? row.oneOnOneIntervalDays : 14,
         hideOnboardingWhenDone: row.hideOnboardingWhenDone === true,
@@ -331,6 +345,7 @@ export function parseBackup(raw: unknown): Db {
         repeat: (row.repeat ?? "none") as FollowUpRepeat,
         tag: (row.tag ?? null) as FollowUpTag | null,
         caseId: caseIdOf(row.caseId),
+        vip: row.vip === true,
         done: row.done === true,
         completedAt: typeof row.completedAt === "string" ? row.completedAt : null,
         createdAt: typeof row.createdAt === "string" ? row.createdAt : nowIso(),
@@ -382,24 +397,50 @@ export function parseBackup(raw: unknown): Db {
         createdAt: typeof row.createdAt === "string" ? row.createdAt : nowIso(),
       });
     });
+    const employeeIds = new Set(employees.map((row) => row.id));
+    const areaIds = new Set(workAreas.map((row) => row.id));
+    const cleanedEmployees = employees.map((employee) => ({
+      ...employee,
+      workAreaIds: employee.workAreaIds.filter((id) => areaIds.has(id)),
+      skillLevels: (employee.skillLevels ?? []).filter((row) => areaIds.has(row.workAreaId)),
+      languageLevels: employee.languageLevels ?? [],
+    }));
     return {
       version: 2,
+      schemaVersion: 3,
       user,
-      employees,
+      employees: cleanedEmployees,
       workAreas,
-      shifts,
-      absences,
-      coaching,
-      followUps,
-      tasks,
-      notes,
+      shifts: shifts.filter((row) => employeeIds.has(row.employeeId) && (row.workAreaId == null || areaIds.has(row.workAreaId))),
+      absences: absences.filter((row) => employeeIds.has(row.employeeId)),
+      coaching: coaching.filter((row) => employeeIds.has(row.employeeId)),
+      followUps: followUps.map((row) => ({
+        ...row,
+        employeeId: row.employeeId && employeeIds.has(row.employeeId) ? row.employeeId : null,
+        workAreaId: row.workAreaId && areaIds.has(row.workAreaId) ? row.workAreaId : null,
+      })),
+      tasks: tasks.map((row) => ({
+        ...row,
+        assigneeId: row.assigneeId && employeeIds.has(row.assigneeId) ? row.assigneeId : null,
+      })),
+      notes: notes.map((row) => ({
+        ...row,
+        employeeId: row.employeeId && employeeIds.has(row.employeeId) ? row.employeeId : null,
+        workAreaId: row.workAreaId && areaIds.has(row.workAreaId) ? row.workAreaId : null,
+      })),
       templates,
       checklist: parseChecklist(raw.checklist),
       responseTemplates: parseResponseTemplates(raw.responseTemplates),
-      coachingSessions: parseCoachingSessions(raw.coachingSessions),
-      kpiEntries: parseKpiEntries(raw.kpiEntries),
-      onboardingItems: parseOnboardingItems(raw.onboardingItems),
+      coachingSessions: parseCoachingSessions(raw.coachingSessions).filter((row) => employeeIds.has(row.employeeId)),
+      kpiEntries: parseKpiEntries(raw.kpiEntries).map((row) => ({
+        ...row,
+        employeeId: row.employeeId && employeeIds.has(row.employeeId) ? row.employeeId : null,
+        workAreaId: row.workAreaId && areaIds.has(row.workAreaId) ? row.workAreaId : null,
+      })),
+      onboardingItems: parseOnboardingItems(raw.onboardingItems).filter((row) => employeeIds.has(row.employeeId)),
       onboardingTemplate: parseOnboardingTemplate(raw.onboardingTemplate),
+      incidents: parseIncidents(raw.incidents, areaIds),
+      breaks: parseBreaks(raw.breaks, employeeIds, areaIds),
     };
   } catch (err) {
     if (err instanceof ApiError) throw err;
@@ -510,6 +551,72 @@ function parseOnboardingTemplate(raw: unknown): OnboardingTemplateItem[] {
   });
 }
 
+function parseSkillLevels(raw: unknown): SkillLevel[] {
+  if (raw == null) return [];
+  if (!Array.isArray(raw)) throw new Error("skillLevels");
+  const out: SkillLevel[] = [];
+  for (const row of raw) {
+    if (!isRecord(row) || typeof row.workAreaId !== "string" || !isSkillLevelValue(row.level)) continue;
+    if (!out.some((item) => item.workAreaId === row.workAreaId)) out.push({ workAreaId: row.workAreaId, level: row.level });
+  }
+  return out;
+}
+
+function parseLanguageLevels(raw: unknown, skills: string): LanguageLevel[] {
+  if (raw == null) return migrateLanguagesFromSkills(skills).languageLevels;
+  if (!Array.isArray(raw)) throw new Error("languageLevels");
+  const out: LanguageLevel[] = [];
+  for (const row of raw) {
+    if (!isRecord(row) || typeof row.language !== "string" || !isSkillLevelValue(row.level)) continue;
+    const language = normalizeLanguageName(row.language);
+    if (!language) continue;
+    if (!out.some((item) => item.language.toLocaleLowerCase("sv-SE") === language.toLocaleLowerCase("sv-SE"))) {
+      out.push({ language, level: row.level });
+    }
+  }
+  return out;
+}
+
+function parseIncidents(raw: unknown, areaIds: Set<string>): Incident[] {
+  return asArrayOrEmpty(raw).flatMap((row) => {
+    if (!isRecord(row) || !reqString(row.id) || typeof row.title !== "string" || typeof row.startedAt !== "string") return [];
+    const workAreaIds = Array.isArray(row.workAreaIds)
+      ? row.workAreaIds.filter((id): id is string => typeof id === "string" && areaIds.has(id))
+      : [];
+    return [{
+      id: row.id,
+      title: row.title,
+      startedAt: row.startedAt,
+      resolvedAt: typeof row.resolvedAt === "string" ? row.resolvedAt : null,
+      workAreaIds,
+      workaround: typeof row.workaround === "string" ? row.workaround : "",
+      ticketId: caseIdOf(row.ticketId),
+      createdAt: typeof row.createdAt === "string" ? row.createdAt : nowIso(),
+      updatedAt: typeof row.updatedAt === "string" ? row.updatedAt : nowIso(),
+    }];
+  });
+}
+
+function parseBreaks(raw: unknown, employeeIds: Set<string>, areaIds: Set<string>): BreakSlot[] {
+  return asArrayOrEmpty(raw).flatMap((row) => {
+    if (!isRecord(row) || !reqString(row.id) || !reqString(row.employeeId) || typeof row.date !== "string") return [];
+    if (!employeeIds.has(row.employeeId) || !DATE_ONLY.test(row.date) || !BREAK_KINDS.has(row.kind as BreakKind)) return [];
+    if (typeof row.startsAt !== "string" || typeof row.endsAt !== "string") return [];
+    const workAreaId = typeof row.workAreaId === "string" && areaIds.has(row.workAreaId) ? row.workAreaId : null;
+    return [{
+      id: row.id,
+      employeeId: row.employeeId,
+      date: row.date,
+      kind: row.kind as BreakKind,
+      startsAt: row.startsAt.slice(0, 5),
+      endsAt: row.endsAt.slice(0, 5),
+      workAreaId,
+      createdAt: typeof row.createdAt === "string" ? row.createdAt : nowIso(),
+      updatedAt: typeof row.updatedAt === "string" ? row.updatedAt : nowIso(),
+    }];
+  });
+}
+
 function parseResponseTemplates(raw: unknown): ResponseTemplate[] {
   if (raw == null) return [];
   return asArray(raw).map((row, index) => {
@@ -547,7 +654,12 @@ function sortResponseTemplates(rows: ResponseTemplate[]): ResponseTemplate[] {
 }
 
 function presentEmployee(employee: StoredEmployee, today = stockholmToday()): Employee {
-  return { ...employee, ...oneOnOneView(employee.lastOneOnOneOn, employee.oneOnOneIntervalDays, today) };
+  return {
+    ...employee,
+    skillLevels: employee.skillLevels ?? [],
+    languageLevels: employee.languageLevels ?? [],
+    ...oneOnOneView(employee.lastOneOnOneOn, employee.oneOnOneIntervalDays, today),
+  };
 }
 
 export function createLocalApi(storage?: KeyValueStorage): {
@@ -575,6 +687,7 @@ export function createLocalApi(storage?: KeyValueStorage): {
     const stamp = nowIso();
     return {
       version: 2,
+      schemaVersion: 3,
       user: {
         id: id(),
         email: "leo@denna-enhet",
@@ -607,6 +720,8 @@ export function createLocalApi(storage?: KeyValueStorage): {
       kpiEntries: [],
       onboardingItems: [],
       onboardingTemplate: cloneOnboardingTemplate(DEFAULT_ONBOARDING_TEMPLATE),
+      incidents: [],
+      breaks: [],
     };
   }
 
@@ -773,6 +888,92 @@ export function createLocalApi(storage?: KeyValueStorage): {
     };
   }
 
+  function insertIncident(db: Db, body: IncidentWrite, stamp = nowIso()): Incident {
+    const title = body.title?.trim() ?? "";
+    if (!title) invalid("Skriv en titel", { title: "Obligatoriskt" });
+    const workAreaIds = body.workAreaIds ?? [];
+    requireAreas(db, workAreaIds);
+    const startedAt = body.startedAt ? (body.startedAt.length === 10 ? midnightIso(body.startedAt) : instantIso(body.startedAt, "startedAt")) : stamp;
+    const row: Incident = {
+      id: id(),
+      title,
+      startedAt,
+      resolvedAt: body.resolvedAt ? instantIso(body.resolvedAt, "resolvedAt") : null,
+      workAreaIds,
+      workaround: body.workaround?.trim() ?? "",
+      ticketId: readCaseId(body.ticketId),
+      createdAt: stamp,
+      updatedAt: stamp,
+    };
+    db.incidents.push(row);
+    return row;
+  }
+
+  function applyIncident(db: Db, row: Incident, body: IncidentWrite) {
+    if (body.title !== undefined) {
+      const title = body.title.trim();
+      if (!title) invalid("Skriv en titel", { title: "Obligatoriskt" });
+      row.title = title;
+    }
+    if (body.startedAt !== undefined) {
+      row.startedAt = body.startedAt.length === 10 ? midnightIso(body.startedAt) : instantIso(body.startedAt, "startedAt");
+    }
+    if (body.resolvedAt !== undefined) row.resolvedAt = body.resolvedAt ? instantIso(body.resolvedAt, "resolvedAt") : null;
+    if (body.workAreaIds !== undefined) {
+      requireAreas(db, body.workAreaIds);
+      row.workAreaIds = body.workAreaIds;
+    }
+    if (body.workaround !== undefined) row.workaround = body.workaround.trim();
+    if (body.ticketId !== undefined) row.ticketId = readCaseId(body.ticketId);
+    row.updatedAt = nowIso();
+  }
+
+  function insertBreak(db: Db, body: BreakWrite, stamp = nowIso()): BreakSlot {
+    if (!body.employeeId) invalid("Välj en agent", { employeeId: "Obligatoriskt" });
+    requireEmployee(db, body.employeeId);
+    if (!body.kind || !BREAK_KINDS.has(body.kind)) invalid("Välj rast eller lunch", { kind: "Obligatoriskt" });
+    const date = assertDateOnly(body.date ?? stockholmToday(), "date");
+    if (!body.startsAt || !body.endsAt) invalid("Ange start och slut", { startsAt: "Obligatoriskt" });
+    const startsAt = hmClock(body.startsAt, "startsAt");
+    const endsAt = hmClock(body.endsAt, "endsAt");
+    if (endsAt <= startsAt) invalid("Sluttid måste vara efter starttid", { endsAt: "Sluttid måste vara efter starttid" });
+    if (body.workAreaId !== undefined) requireArea(db, body.workAreaId);
+    const row: BreakSlot = {
+      id: id(),
+      employeeId: body.employeeId,
+      date,
+      kind: body.kind,
+      startsAt,
+      endsAt,
+      workAreaId: body.workAreaId ?? null,
+      createdAt: stamp,
+      updatedAt: stamp,
+    };
+    db.breaks.push(row);
+    return row;
+  }
+
+  function applyBreak(db: Db, row: BreakSlot, body: BreakWrite) {
+    if (body.employeeId !== undefined) {
+      if (!body.employeeId) invalid("Välj en agent", { employeeId: "Obligatoriskt" });
+      requireEmployee(db, body.employeeId);
+      row.employeeId = body.employeeId;
+    }
+    if (body.date !== undefined) row.date = assertDateOnly(body.date, "date");
+    if (body.kind !== undefined) {
+      if (!BREAK_KINDS.has(body.kind)) invalid("Välj rast eller lunch", { kind: "Ogiltig typ" });
+      row.kind = body.kind;
+    }
+    if (body.startsAt !== undefined) row.startsAt = hmClock(body.startsAt, "startsAt");
+    if (body.endsAt !== undefined) row.endsAt = hmClock(body.endsAt, "endsAt");
+    if (row.endsAt <= row.startsAt) invalid("Sluttid måste vara efter starttid", { endsAt: "Sluttid måste vara efter starttid" });
+    if (body.workAreaId !== undefined) {
+      requireArea(db, body.workAreaId);
+      row.workAreaId = body.workAreaId;
+    }
+    row.updatedAt = nowIso();
+  }
+
   function insertFollowUp(db: Db, body: FollowUpWrite, stamp = nowIso()): FollowUp {
     const title = body.title?.trim() ?? "";
     if (!title) invalid("Skriv en titel", { title: "Obligatoriskt" });
@@ -792,6 +993,7 @@ export function createLocalApi(storage?: KeyValueStorage): {
       repeat: body.repeat ?? "none",
       tag: body.tag ?? null,
       caseId: readCaseId(body.caseId),
+      vip: body.vip === true,
       done: false,
       completedAt: null,
       createdAt: stamp,
@@ -974,6 +1176,7 @@ export function createLocalApi(storage?: KeyValueStorage): {
         workAreas: db.workAreas,
         absences: db.absences,
         followUps: db.followUps,
+        incidents: db.incidents,
       });
     }),
 
@@ -1076,6 +1279,8 @@ export function createLocalApi(storage?: KeyValueStorage): {
         skills: body.skills?.trim() ?? "",
         goals: body.goals?.trim() ?? "",
         workAreaIds: areas,
+        skillLevels: body.skillLevels ? parseSkillLevels(body.skillLevels) : [],
+        languageLevels: body.languageLevels ? parseLanguageLevels(body.languageLevels, "") : migrateLanguagesFromSkills(body.skills?.trim() ?? "").languageLevels,
         lastOneOnOneOn: null,
         oneOnOneIntervalDays: 14,
         hideOnboardingWhenDone: false,
@@ -1111,6 +1316,10 @@ export function createLocalApi(storage?: KeyValueStorage): {
         requireAreas(db, body.workAreaIds);
         employee.workAreaIds = body.workAreaIds;
       }
+      if (body.skillLevels !== undefined) {
+        employee.skillLevels = parseSkillLevels(body.skillLevels).filter((row) => db.workAreas.some((area) => area.id === row.workAreaId));
+      }
+      if (body.languageLevels !== undefined) employee.languageLevels = parseLanguageLevels(body.languageLevels, "");
       if (body.hideOnboardingWhenDone !== undefined) employee.hideOnboardingWhenDone = body.hideOnboardingWhenDone === true;
       employee.updatedAt = nowIso();
       write(db);
@@ -1391,6 +1600,7 @@ export function createLocalApi(storage?: KeyValueStorage): {
         row.tag = body.tag;
       }
       if (body.caseId !== undefined) row.caseId = readCaseId(body.caseId);
+      if (body.vip !== undefined) row.vip = body.vip === true;
       if (body.remindAt !== undefined || body.allDay !== undefined) {
         const due = resolveDue({ dueAt: body.remindAt, allDay: body.allDay }, { dueAt: row.remindAt, allDay: row.allDay });
         if (due.dueAt) row.remindAt = due.dueAt;
@@ -1729,6 +1939,54 @@ export function createLocalApi(storage?: KeyValueStorage): {
       }
       write(db);
       return cloneOnboardingTemplate(db.onboardingTemplate);
+    }),
+
+    incidents: () => exclusive(() => read().incidents.slice().sort((a, b) => cmp(b.startedAt, a.startedAt) || cmp(a.id, b.id))),
+    createIncident: (body) => exclusive(() => {
+      const db = read();
+      const row = insertIncident(db, body);
+      write(db);
+      return row;
+    }),
+    patchIncident: (incidentId, body) => exclusive(() => {
+      const db = read();
+      const row = db.incidents.find((item) => item.id === incidentId);
+      if (!row) missing("Driftstörningen");
+      applyIncident(db, row, body);
+      write(db);
+      return row;
+    }),
+    deleteIncident: (incidentId) => exclusive(() => {
+      const db = read();
+      const before = db.incidents.length;
+      db.incidents = db.incidents.filter((row) => row.id !== incidentId);
+      if (db.incidents.length === before) missing("Driftstörningen");
+      write(db);
+    }),
+
+    breaks: (query) => exclusive(() => read().breaks
+      .filter((row) => (!query?.date || row.date === query.date) && (!query?.employeeId || row.employeeId === query.employeeId))
+      .sort((a, b) => cmp(a.date, b.date) || cmp(a.startsAt, b.startsAt) || cmp(a.id, b.id))),
+    createBreak: (body) => exclusive(() => {
+      const db = read();
+      const row = insertBreak(db, body);
+      write(db);
+      return row;
+    }),
+    patchBreak: (breakId, body) => exclusive(() => {
+      const db = read();
+      const row = db.breaks.find((item) => item.id === breakId);
+      if (!row) missing("Rasten");
+      applyBreak(db, row, body);
+      write(db);
+      return row;
+    }),
+    deleteBreak: (breakId) => exclusive(() => {
+      const db = read();
+      const before = db.breaks.length;
+      db.breaks = db.breaks.filter((row) => row.id !== breakId);
+      if (db.breaks.length === before) missing("Rasten");
+      write(db);
     }),
   };
 
