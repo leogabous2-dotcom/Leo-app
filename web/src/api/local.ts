@@ -2,8 +2,9 @@ import { ApiError } from "./errors";
 import type {
   Absence, AbsenceKind, AbsenceWrite, ChecklistState, ChecklistTemplateId, CoachingEntry, CoachingKind, CoachingWrite,
   Employee, EmployeeWrite, FollowUp, FollowUpRepeat, FollowUpTag, FollowUpWrite, LeoApi, Note, NoteQuery, NoteTag, NoteWrite,
-  Shift, ShiftTemplate, ShiftWrite, SnoozeKind, Task, TaskPriority, TaskStatus, TaskWrite, TemplateWrite, User, WorkArea, WorkAreaWrite,
+  ResponseTemplate, ResponseTemplateWrite, Shift, ShiftTemplate, ShiftWrite, SnoozeKind, Task, TaskPriority, TaskStatus, TaskWrite, TemplateWrite, User, WorkArea, WorkAreaWrite,
 } from "./types";
+import { normalizeBirthday, parseBirthday } from "../lib/celebrations";
 import {
   SEEDED_AREAS, absencesOn, buildCoverage, bumpedOneOnOne, checklistDay, emptyChecklist, followUpsForToday, handoverSummary,
   isChecklistItem, nextRemindAt, normalizeCaseId, oneOnOneView, reminderDue, shiftCoversDate, snoozeRemindAt, tasksForDate, withEnabled, withTick,
@@ -16,6 +17,13 @@ const DEFAULT_TEMPLATES: { name: string; startTime: string; endTime: string }[] 
   { name: "Morgon", startTime: "07:00", endTime: "15:00" },
   { name: "Eftermiddag", startTime: "15:00", endTime: "23:00" },
   { name: "Natt", startTime: "22:00", endTime: "06:00" },
+];
+
+export const DEFAULT_RESPONSE_TEMPLATES: { title: string; category: string; body: string }[] = [
+  { title: "Hälsning", category: "allmänt", body: "Hej! Tack för att du kontaktar oss. Hur kan jag hjälpa dig idag?" },
+  { title: "Vi återkommer", category: "uppföljning", body: "Tack för ditt tålamod! Vi har tagit emot ditt ärende och återkommer till dig så snart vi har mer information." },
+  { title: "Eskalering", category: "eskalering", body: "Jag har skickat ditt ärende vidare till ansvarig avdelning. Vi hör av oss när vi har ett svar. Tack för att du väntar!" },
+  { title: "Avslut", category: "allmänt", body: "Tack för att du hörde av dig! Är det något mer jag kan hjälpa dig med? Ha en fin dag!" },
 ];
 
 const TIME = /^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/;
@@ -51,6 +59,7 @@ type Db = {
   notes: Note[];
   templates: ShiftTemplate[];
   checklist: ChecklistState;
+  responseTemplates: ResponseTemplate[];
 };
 
 function cmp(a: string, b: string): number {
@@ -83,6 +92,20 @@ function isRecord(v: unknown): v is Record<string, unknown> {
 
 function reqString(v: unknown): v is string {
   return typeof v === "string" && v.length > 0;
+}
+
+function birthdayOf(v: unknown, field = "birthday"): string | null {
+  if (v == null || v === "") return null;
+  if (typeof v !== "string") invalid("Förväntade MM-DD", { [field]: "Förväntade MM-DD" });
+  const parsed = parseBirthday(v.trim());
+  if (!parsed) invalid("Förväntade MM-DD", { [field]: "Ogiltigt datum" });
+  return normalizeBirthday(v.trim());
+}
+
+function startDateOf(row: Record<string, unknown>): string | null {
+  const raw = typeof row.startDate === "string" ? row.startDate : typeof row.startedOn === "string" ? row.startedOn : null;
+  if (!raw) return null;
+  return DATE_ONLY.test(raw) ? raw : null;
 }
 
 function assertDateOnly(v: string, field: string): string {
@@ -141,6 +164,12 @@ function minStaffOf(v: unknown, fallback = 1): number {
   if (v == null || v === "") return fallback;
   if (typeof v !== "number" || !Number.isInteger(v) || v < 0 || v > 99) throw new Error("minStaff");
   return v;
+}
+
+function startFromWrite(body: EmployeeWrite): string | null {
+  const raw = body.startDate !== undefined ? body.startDate : body.startedOn;
+  if (raw == null || raw === "") return null;
+  return assertDateOnly(raw, body.startDate !== undefined ? "startDate" : "startedOn");
 }
 
 function staffCount(v: number | null | undefined, fallback = 1): number {
@@ -212,7 +241,9 @@ export function parseBackup(raw: unknown): Db {
         phone: nullableText(row.phone),
         email: nullableText(row.email),
         active: row.active !== false,
-        startedOn: typeof row.startedOn === "string" ? row.startedOn : null,
+        startedOn: startDateOf(row),
+        startDate: startDateOf(row),
+        birthday: typeof row.birthday === "string" ? normalizeBirthday(row.birthday) : null,
         skills: typeof row.skills === "string" ? row.skills : "",
         goals: typeof row.goals === "string" ? row.goals : "",
         workAreaIds: stringList(row.workAreaIds),
@@ -354,6 +385,7 @@ export function parseBackup(raw: unknown): Db {
       notes,
       templates,
       checklist: parseChecklist(raw.checklist),
+      responseTemplates: parseResponseTemplates(raw.responseTemplates),
     };
   } catch (err) {
     if (err instanceof ApiError) throw err;
@@ -364,6 +396,42 @@ export function parseBackup(raw: unknown): Db {
 function asArray(v: unknown): unknown[] {
   if (!Array.isArray(v)) throw new Error("array");
   return v;
+}
+
+function parseResponseTemplates(raw: unknown): ResponseTemplate[] {
+  if (raw == null) return [];
+  return asArray(raw).map((row, index) => {
+    if (!isRecord(row) || !reqString(row.id) || typeof row.title !== "string" || typeof row.body !== "string") throw new Error("template");
+    return {
+      id: row.id,
+      title: row.title,
+      category: typeof row.category === "string" && row.category.trim() ? row.category.trim() : "allmänt",
+      body: row.body,
+      usageCount: typeof row.usageCount === "number" && row.usageCount >= 0 ? row.usageCount : 0,
+      lastUsedAt: typeof row.lastUsedAt === "string" ? row.lastUsedAt : null,
+      sortOrder: typeof row.sortOrder === "number" ? row.sortOrder : index,
+      createdAt: typeof row.createdAt === "string" ? row.createdAt : nowIso(),
+      updatedAt: typeof row.updatedAt === "string" ? row.updatedAt : nowIso(),
+    };
+  });
+}
+
+function seedResponseTemplates(stamp: string): ResponseTemplate[] {
+  return DEFAULT_RESPONSE_TEMPLATES.map((tpl, sortOrder) => ({
+    id: id(),
+    title: tpl.title,
+    category: tpl.category,
+    body: tpl.body,
+    usageCount: 0,
+    lastUsedAt: null,
+    sortOrder,
+    createdAt: stamp,
+    updatedAt: stamp,
+  }));
+}
+
+function sortResponseTemplates(rows: ResponseTemplate[]): ResponseTemplate[] {
+  return rows.slice().sort((a, b) => a.sortOrder - b.sortOrder || cmp(a.title.toLocaleLowerCase("sv"), b.title.toLocaleLowerCase("sv")) || cmp(a.id, b.id));
 }
 
 function presentEmployee(employee: StoredEmployee, today = stockholmToday()): Employee {
@@ -422,6 +490,7 @@ export function createLocalApi(storage?: KeyValueStorage): {
         createdAt: stamp,
       })),
       checklist: emptyChecklist(),
+      responseTemplates: seedResponseTemplates(stamp),
     };
   }
 
@@ -737,7 +806,9 @@ export function createLocalApi(storage?: KeyValueStorage): {
         phone: body.phone?.trim() || null,
         email: cleanEmail(body.email) ?? null,
         active: true,
-        startedOn: body.startedOn ? assertDateOnly(body.startedOn, "startedOn") : null,
+        startedOn: startFromWrite(body),
+        startDate: startFromWrite(body),
+        birthday: body.birthday !== undefined ? birthdayOf(body.birthday) : null,
         skills: body.skills?.trim() ?? "",
         goals: body.goals?.trim() ?? "",
         workAreaIds: areas,
@@ -762,7 +833,12 @@ export function createLocalApi(storage?: KeyValueStorage): {
       if (body.roleTitle !== undefined) employee.roleTitle = body.roleTitle?.trim() || null;
       if (body.phone !== undefined) employee.phone = body.phone?.trim() || null;
       if (body.email !== undefined) employee.email = cleanEmail(body.email) ?? null;
-      if (body.startedOn !== undefined) employee.startedOn = body.startedOn ? assertDateOnly(body.startedOn, "startedOn") : null;
+      if (body.startDate !== undefined || body.startedOn !== undefined) {
+        const next = startFromWrite(body);
+        employee.startDate = next;
+        employee.startedOn = next;
+      }
+      if (body.birthday !== undefined) employee.birthday = birthdayOf(body.birthday);
       if (body.skills !== undefined) employee.skills = body.skills.trim();
       if (body.goals !== undefined) employee.goals = body.goals.trim();
       if (body.workAreaIds !== undefined) {
@@ -1172,6 +1248,67 @@ export function createLocalApi(storage?: KeyValueStorage): {
       db.checklist = withEnabled(db.checklist, templateId, enabled);
       write(db);
       return checklistDay(db.checklist, stockholmToday());
+    }),
+
+    responseTemplates: () => exclusive(() => sortResponseTemplates(read().responseTemplates)),
+    createResponseTemplate: (body) => exclusive(() => {
+      const db = read();
+      const title = body.title?.trim() ?? "";
+      const text = body.body?.trim() ?? "";
+      if (!title) invalid("Skriv en titel", { title: "Obligatoriskt" });
+      if (!text) invalid("Skriv en text", { body: "Obligatoriskt" });
+      const stamp = nowIso();
+      const row: ResponseTemplate = {
+        id: id(),
+        title,
+        category: body.category?.trim() || "allmänt",
+        body: text,
+        usageCount: 0,
+        lastUsedAt: null,
+        sortOrder: body.sortOrder ?? db.responseTemplates.reduce((max, item) => Math.max(max, item.sortOrder), -1) + 1,
+        createdAt: stamp,
+        updatedAt: stamp,
+      };
+      db.responseTemplates.push(row);
+      write(db);
+      return row;
+    }),
+    patchResponseTemplate: (templateId, body: ResponseTemplateWrite) => exclusive(() => {
+      const db = read();
+      const row = db.responseTemplates.find((item) => item.id === templateId);
+      if (!row) missing("Snabbsvaret");
+      if (body.title !== undefined) {
+        const title = body.title.trim();
+        if (!title) invalid("Skriv en titel", { title: "Obligatoriskt" });
+        row.title = title;
+      }
+      if (body.body !== undefined) {
+        const text = body.body.trim();
+        if (!text) invalid("Skriv en text", { body: "Obligatoriskt" });
+        row.body = text;
+      }
+      if (body.category !== undefined) row.category = body.category.trim() || "allmänt";
+      if (body.sortOrder !== undefined) row.sortOrder = body.sortOrder;
+      row.updatedAt = nowIso();
+      write(db);
+      return row;
+    }),
+    deleteResponseTemplate: (templateId) => exclusive(() => {
+      const db = read();
+      const before = db.responseTemplates.length;
+      db.responseTemplates = db.responseTemplates.filter((row) => row.id !== templateId);
+      if (db.responseTemplates.length === before) missing("Snabbsvaret");
+      write(db);
+    }),
+    useResponseTemplate: (templateId) => exclusive(() => {
+      const db = read();
+      const row = db.responseTemplates.find((item) => item.id === templateId);
+      if (!row) missing("Snabbsvaret");
+      row.usageCount += 1;
+      row.lastUsedAt = nowIso();
+      row.updatedAt = row.lastUsedAt;
+      write(db);
+      return row;
     }),
   };
 

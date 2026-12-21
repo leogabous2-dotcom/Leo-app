@@ -5,14 +5,15 @@ import { useApp } from "../app/context";
 import type { TeamView } from "../app/router";
 import { useLoad } from "../app/useLoad";
 import { Icon } from "../components/Icons";
-import { EmptyState, LoadGate, SearchField, Segmented } from "../components/Ui";
+import { EmptyState, LoadGate, SearchButton, SearchField, Segmented } from "../components/Ui";
+import { formatBirthday, formatStartDate } from "../lib/celebrations";
 import { initials } from "../lib/text";
 import { addDays, compactClock, dayOfMonth, formatDay, formatHm, formatWeekRange, isoWeek, localDate, mondayOf, spansNextDay, stockholmToday, weekdayShort } from "../lib/time";
 import { svCount, t } from "../strings";
 import { absenceLabel, coachLabel } from "./forms";
 
 export function TeamScreen() {
-  const { route, navigate, openSheet, epoch } = useApp();
+  const { route, navigate, openSheet, epoch, openSearch } = useApp();
   const view: TeamView = route.name === "team" ? route.view : "agents";
   const monday = route.name === "team" ? route.monday : mondayOf(stockholmToday());
   const today = stockholmToday();
@@ -52,15 +53,18 @@ export function TeamScreen() {
                 <h1 className="title">{t("team.title")}</h1>
                 <p className="muted" style={{ margin: "2px 0 0" }}>{svCount(active.length, "agent", "agenter")}</p>
               </div>
-              {view === "agents" ? (
-                <button type="button" className="icon-btn" aria-label={t("team.addAgent")} onClick={() => openSheet({ kind: "employee" })}><Icon name="plus" /></button>
-              ) : view === "areas" ? (
-                <button type="button" className="icon-btn" aria-label={t("area.add")} onClick={() => openSheet({ kind: "area" })}><Icon name="plus" /></button>
-              ) : view === "absences" ? (
-                <button type="button" className="icon-btn" aria-label={t("absence.add")} onClick={() => openSheet({ kind: "absence" })}><Icon name="plus" /></button>
-              ) : (
-                <button type="button" className="icon-btn" aria-label={t("week.addShift")} onClick={() => openSheet({ kind: "shift", date: monday === mondayOf(today) ? today : monday })}><Icon name="plus" /></button>
-              )}
+              <div className="row">
+                <SearchButton onClick={openSearch} />
+                {view === "agents" ? (
+                  <button type="button" className="icon-btn" aria-label={t("team.addAgent")} onClick={() => openSheet({ kind: "employee" })}><Icon name="plus" /></button>
+                ) : view === "areas" ? (
+                  <button type="button" className="icon-btn" aria-label={t("area.add")} onClick={() => openSheet({ kind: "area" })}><Icon name="plus" /></button>
+                ) : view === "absences" ? (
+                  <button type="button" className="icon-btn" aria-label={t("absence.add")} onClick={() => openSheet({ kind: "absence" })}><Icon name="plus" /></button>
+                ) : (
+                  <button type="button" className="icon-btn" aria-label={t("week.addShift")} onClick={() => openSheet({ kind: "shift", date: monday === mondayOf(today) ? today : monday })}><Icon name="plus" /></button>
+                )}
+              </div>
             </header>
             <Segmented
               dense
@@ -237,6 +241,10 @@ export function EmployeeScreen() {
                 {" "}
                 <span className="muted">{t("agent.lastOneOnOne")}: {employee.lastOneOnOneOn ? formatDay(employee.lastOneOnOneOn) : t("agent.lastNever")}</span>
               </p>
+              {employee.birthday ? <p className="muted" style={{ margin: "8px 0 0" }}>{t("agent.birthday")}: {formatBirthday(employee.birthday)}</p> : null}
+              {(employee.startDate ?? employee.startedOn) ? (
+                <p className="muted" style={{ margin: "4px 0 0" }}>{t("agent.startDate")}: {formatStartDate(employee.startDate ?? employee.startedOn, today)}</p>
+              ) : null}
               <div className="wrap" style={{ marginTop: 8 }}>
                 {employee.phone ? <a className="btn secondary inline" href={`tel:${employee.phone}`}>{t("agent.call")}</a> : null}
                 {employee.email ? <a className="btn secondary inline" href={`mailto:${employee.email}`}>{t("agent.email")}</a> : null}

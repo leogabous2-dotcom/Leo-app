@@ -4,7 +4,8 @@ import type { Employee, FollowUp, FollowUpTag, WorkArea } from "../api/types";
 import { useApp } from "../app/context";
 import { useLoad } from "../app/useLoad";
 import { Icon } from "../components/Icons";
-import { EmptyState, LoadGate, Segmented } from "../components/Ui";
+import { EmptyState, LoadGate, SearchButton, Segmented } from "../components/Ui";
+import { downloadIcs, followUpIcs } from "../lib/ics";
 import { caseChip, isFollowUpOverdue } from "../lib/service";
 import { formatDay, formatHm, localDate, stockholmToday } from "../lib/time";
 import { t } from "../strings";
@@ -52,6 +53,11 @@ export function FollowUpCard({ item, employees, areas }: { item: FollowUp; emplo
     }
   }
 
+  function addToCalendar() {
+    downloadIcs(`leo-uppfoljning-${item.id.slice(0, 8)}.ics`, followUpIcs(item, employees, areas));
+    toast(t("calendar.added"));
+  }
+
   return (
     <article className="card follow">
       <div className="spread">
@@ -78,6 +84,9 @@ export function FollowUpCard({ item, employees, areas }: { item: FollowUp; emplo
       </div>
       {!done ? (
         <div className="snooze">
+          <button type="button" className="icon-btn" aria-label={t("calendar.add")} onClick={addToCalendar}>
+            <Icon name="calendar" />
+          </button>
           <button type="button" className="chip" onClick={() => void snooze("hour")}>{t("follow.snoozeHour")}</button>
           <button type="button" className="chip" onClick={() => void snooze("tomorrow_9")}>{t("follow.snoozeTomorrow")}</button>
           <button type="button" className="chip" onClick={() => void snooze("next_week")}>{t("follow.snoozeWeek")}</button>
@@ -88,7 +97,7 @@ export function FollowUpCard({ item, employees, areas }: { item: FollowUp; emplo
 }
 
 export function FollowUpsScreen() {
-  const { epoch } = useApp();
+  const { epoch, openSearch } = useApp();
   const load = useLoad(async () => {
     const [followUps, employees, areas] = await Promise.all([
       api.followUps(),
@@ -123,6 +132,7 @@ export function FollowUpsScreen() {
                 <h1 className="title">{t("follow.title")}</h1>
                 <p className="muted" style={{ margin: "2px 0 0" }}>{visible.length}</p>
               </div>
+              <SearchButton onClick={openSearch} />
             </header>
             <Segmented
               dense

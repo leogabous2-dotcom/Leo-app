@@ -564,8 +564,85 @@ label.block { display: flex; flex-direction: column; gap: 6px; font-size: 13px; 
 .banner.in { margin: 12px 0 0; }
 .banner strong { display: block; margin-bottom: 6px; }
 .pill-row { display: flex; flex-wrap: wrap; gap: 6px; }
-.snooze { display: flex; flex-wrap: wrap; gap: 8px; }
-.follow { display: flex; flex-direction: column; gap: 8px; }
+.snooze {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+.snooze .chip {
+  flex: 0 1 auto;
+  max-width: 100%;
+  white-space: nowrap;
+}
+.follow { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.celebrate-stack { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.banner.celebrate {
+  margin: 0;
+  background: var(--accent-soft);
+  color: var(--on-accent-soft);
+  font-weight: 600;
+}
+.search-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: var(--bg);
+  display: flex;
+  flex-direction: column;
+  width: min(var(--app-max), 100%);
+  margin: 0 auto;
+  left: 0;
+  right: 0;
+}
+.search-overlay-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: calc(12px + env(safe-area-inset-top)) 16px 8px;
+}
+.search-overlay-body {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0 16px calc(24px + env(safe-area-inset-bottom));
+}
+.search-empty { padding: 24px 0; }
+.search-hit {
+  width: 100%;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.search-hit-sub {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.reply-card { display: flex; flex-direction: column; gap: 10px; }
+.reply-open {
+  border: 0;
+  background: transparent;
+  text-align: left;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-height: 44px;
+}
+.reply-preview {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 18px;
+}
 .area-card { display: flex; flex-direction: column; gap: 4px; }
 .check-line { display: flex; align-items: center; gap: 4px; min-height: 44px; }
 .done-title { text-decoration: line-through; color: var(--text-secondary); }

@@ -4,7 +4,8 @@ import type { Employee, Task } from "../api/types";
 import { useApp } from "../app/context";
 import { useLoad } from "../app/useLoad";
 import { Icon } from "../components/Icons";
-import { LoadGate, Segmented, SwipeRow } from "../components/Ui";
+import { LoadGate, SearchButton, Segmented, SwipeRow } from "../components/Ui";
+import { celebrationsFor } from "../lib/celebrations";
 import { compareTasks, isOverdue, onTodayList } from "../lib/tasks";
 import { formatDay, formatHm, localDate, stockholmToday } from "../lib/time";
 import { t } from "../strings";
@@ -12,7 +13,7 @@ import { FollowUpCard } from "./FollowUpsScreen";
 import { absenceLabel } from "./forms";
 
 export function TodayScreen() {
-  const { route, navigate, epoch, bump, toast, openSheet } = useApp();
+  const { route, navigate, epoch, bump, toast, openSheet, openSearch } = useApp();
   const date = route.name === "today" ? route.date : stockholmToday();
   const load = useLoad(async () => {
     const [board, tasks, employees, areas, checklist] = await Promise.all([
@@ -63,11 +64,24 @@ export function TodayScreen() {
                   <Icon name="calendar" />
                   <input className="sr-only" lang="sv-SE" type="date" value={date} onChange={(e) => e.target.value && navigate({ name: "today", date: e.target.value }, "replace")} />
                 </label>
+                <SearchButton onClick={openSearch} />
                 <button type="button" className="icon-btn" aria-label={t("today.settings")} onClick={() => openSheet({ kind: isLocalMode ? "backup" : "account" })}>
                   <Icon name="gear" />
                 </button>
               </div>
             </header>
+
+            {(() => {
+              const celebrations = celebrationsFor(employees, date);
+              if (celebrations.length === 0) return null;
+              return (
+                <div className="celebrate-stack">
+                  {celebrations.map((item) => (
+                    <div key={`${item.kind}-${item.employeeId}`} className="banner in celebrate" role="status">{item.label}</div>
+                  ))}
+                </div>
+              );
+            })()}
 
             <h2 className="section-label">{t("today.followUps")}</h2>
             {board.followUps.length === 0 ? <p className="muted">{t("today.followEmpty")}</p> : (

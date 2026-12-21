@@ -2,9 +2,10 @@ import { ApiError } from "./errors";
 import { pages, request } from "./http";
 import type {
   Absence, AbsenceWrite, ChecklistState, ChecklistTemplateId, CoachingEntry, CoachingWrite, Employee, EmployeeWrite,
-  FollowUp, FollowUpWrite, LeoApi, Note, NoteQuery, NoteTag, NoteWrite, Shift, ShiftTemplate, ShiftWrite, Task, TaskWrite,
-  TemplateWrite, User, WorkArea, WorkAreaWrite,
+  FollowUp, FollowUpWrite, LeoApi, Note, NoteQuery, NoteTag, NoteWrite, ResponseTemplate, ResponseTemplateWrite,
+  Shift, ShiftTemplate, ShiftWrite, Task, TaskWrite, TemplateWrite, User, WorkArea, WorkAreaWrite,
 } from "./types";
+import { normalizeBirthday, parseBirthday } from "../lib/celebrations";
 import {
   SEEDED_AREAS, absencesOn, buildCoverage, bumpedOneOnOne, checklistDay, emptyChecklist, followUpsForToday, handoverSummary,
   isChecklistItem, nextRemindAt, normalizeCaseId, oneOnOneView, reminderDue, shiftCoversDate, snoozeRemindAt, tasksForDate, withEnabled, withTick,
@@ -13,7 +14,7 @@ import { addDays, stockholmDateTime, stockholmToday } from "../lib/time";
 
 const OVERLAY_KEY = "leo.cs.overlay.v1";
 
-type ApiEmployee = Omit<Employee, "skills" | "goals" | "workAreaIds" | "lastOneOnOneOn" | "oneOnOneIntervalDays" | "daysSinceLastOneOnOne" | "oneOnOneOverdue">;
+type ApiEmployee = Omit<Employee, "skills" | "goals" | "workAreaIds" | "lastOneOnOneOn" | "oneOnOneIntervalDays" | "daysSinceLastOneOnOne" | "oneOnOneOverdue" | "birthday" | "startDate">;
 type ApiShift = Omit<Shift, "workAreaId">;
 type ApiNote = Omit<Note, "workAreaId" | "tag"> & { taskId?: string | null };
 
@@ -23,10 +24,34 @@ type AgentExtra = {
   workAreaIds: string[];
   lastOneOnOneOn: string | null;
   oneOnOneIntervalDays: number;
+  birthday: string | null;
+  startDate: string | null;
 };
 
 function blankExtra(): AgentExtra {
-  return { skills: "", goals: "", workAreaIds: [], lastOneOnOneOn: null, oneOnOneIntervalDays: 14 };
+  return { skills: "", goals: "", workAreaIds: [], lastOneOnOneOn: null, oneOnOneIntervalDays: 14, birthday: null, startDate: null };
+}
+
+const DEFAULT_RESPONSE_TEMPLATES: { title: string; category: string; body: string }[] = [
+  { title: "Hälsning", category: "allmänt", body: "Hej! Tack för att du kontaktar oss. Hur kan jag hjälpa dig idag?" },
+  { title: "Vi återkommer", category: "uppföljning", body: "Tack för ditt tålamod! Vi har tagit emot ditt ärende och återkommer till dig så snart vi har mer information." },
+  { title: "Eskalering", category: "eskalering", body: "Jag har skickat ditt ärende vidare till ansvarig avdelning. Vi hör av oss när vi har ett svar. Tack för att du väntar!" },
+  { title: "Avslut", category: "allmänt", body: "Tack för att du hörde av dig! Är det något mer jag kan hjälpa dig med? Ha en fin dag!" },
+];
+
+function seedResponseTemplates(): ResponseTemplate[] {
+  const stamp = new Date().toISOString();
+  return DEFAULT_RESPONSE_TEMPLATES.map((tpl, sortOrder) => ({
+    id: crypto.randomUUID(),
+    title: tpl.title,
+    category: tpl.category,
+    body: tpl.body,
+    usageCount: 0,
+    lastUsedAt: null,
+    sortOrder,
+    createdAt: stamp,
+    updatedAt: stamp,
+  }));
 }
 
 type Overlay = {
@@ -39,6 +64,7 @@ type Overlay = {
   agentExtras: Record<string, AgentExtra>;
   shiftAreas: Record<string, string | null>;
   noteExtras: Record<string, { tag: NoteTag | null; workAreaId: string | null }>;
+  responseTemplates: ResponseTemplate[];
 };
 
 function emptyOverlay(): Overlay {
@@ -53,6 +79,7 @@ function emptyOverlay(): Overlay {
     agentExtras: {},
     shiftAreas: {},
     noteExtras: {},
+    responseTemplates: seedResponseTemplates(),
   };
 }
 
@@ -75,6 +102,7 @@ function readOverlay(): Overlay {
     raw.absences ??= [];
     raw.coaching ??= [];
     raw.followUps ??= [];
+    raw.responseTemplates ??= [];
     return raw;
   } catch {
     return emptyOverlay();
@@ -100,6 +128,9 @@ function mergeEmployee(raw: ApiEmployee, overlay: Overlay, today = stockholmToda
     skills: extra.skills ?? "",
     goals: extra.goals ?? "",
     workAreaIds: extra.workAreaIds ?? [],
+    birthday: extra.birthday ?? null,
+    startDate: extra.startDate ?? raw.startedOn ?? null,
+    startedOn: extra.startDate ?? raw.startedOn ?? null,
     ...oneOnOneView(extra.lastOneOnOneOn ?? null, extra.oneOnOneIntervalDays ?? 14, today),
   };
 }
@@ -140,19 +171,29 @@ function apiEmployeeBody(body: EmployeeWrite): Record<string, unknown> {
   if (body.roleTitle !== undefined) out.roleTitle = body.roleTitle;
   if (body.phone !== undefined) out.phone = body.phone;
   if (body.email !== undefined) out.email = body.email;
-  if (body.startedOn !== undefined) out.startedOn = body.startedOn;
+  if (body.startDate !== undefined) out.startedOn = body.startDate;
+  else if (body.startedOn !== undefined) out.startedOn = body.startedOn;
   return out;
 }
 
 function saveExtra(overlay: Overlay, id: string, body: EmployeeWrite, previous?: AgentExtra) {
-  if (body.skills === undefined && body.goals === undefined && body.workAreaIds === undefined && previous) return;
+  if (body.skills === undefined && body.goals === undefined && body.workAreaIds === undefined && body.birthday === undefined && body.startDate === undefined && body.startedOn === undefined && previous) return;
   const base = previous ?? overlay.agentExtras[id] ?? blankExtra();
+  let birthday = base.birthday ?? null;
+  if (body.birthday !== undefined) {
+    if (body.birthday == null || body.birthday === "") birthday = null;
+    else if (!parseBirthday(body.birthday)) invalid("Förväntade MM-DD", { birthday: "Ogiltigt datum" });
+    else birthday = normalizeBirthday(body.birthday);
+  }
+  const startDate = body.startDate !== undefined ? body.startDate : body.startedOn !== undefined ? body.startedOn : (base.startDate ?? null);
   overlay.agentExtras[id] = {
     skills: body.skills !== undefined ? body.skills.trim() : base.skills,
     goals: body.goals !== undefined ? body.goals.trim() : base.goals,
     workAreaIds: body.workAreaIds !== undefined ? body.workAreaIds : base.workAreaIds,
     lastOneOnOneOn: base.lastOneOnOneOn ?? null,
     oneOnOneIntervalDays: base.oneOnOneIntervalDays ?? 14,
+    birthday,
+    startDate: startDate || null,
   };
 }
 
@@ -622,6 +663,67 @@ export function createRemoteApi(): LeoApi {
       overlay.checklist = withEnabled(overlay.checklist, id, enabled);
       writeOverlay(overlay);
       return checklistDay(overlay.checklist, stockholmToday());
+    }),
+
+    responseTemplates: () => exclusive(async () => readOverlay().responseTemplates.slice().sort((a, b) => a.sortOrder - b.sortOrder || a.title.localeCompare(b.title, "sv"))),
+    createResponseTemplate: (body: ResponseTemplateWrite) => exclusive(async () => {
+      const title = body.title?.trim() ?? "";
+      const text = body.body?.trim() ?? "";
+      if (!title) invalid("Skriv en titel", { title: "Obligatoriskt" });
+      if (!text) invalid("Skriv en text", { body: "Obligatoriskt" });
+      const overlay = readOverlay();
+      const stamp = new Date().toISOString();
+      const row: ResponseTemplate = {
+        id: crypto.randomUUID(),
+        title,
+        category: body.category?.trim() || "allmänt",
+        body: text,
+        usageCount: 0,
+        lastUsedAt: null,
+        sortOrder: body.sortOrder ?? overlay.responseTemplates.reduce((max, item) => Math.max(max, item.sortOrder), -1) + 1,
+        createdAt: stamp,
+        updatedAt: stamp,
+      };
+      overlay.responseTemplates.push(row);
+      writeOverlay(overlay);
+      return row;
+    }),
+    patchResponseTemplate: (id, body) => exclusive(async () => {
+      const overlay = readOverlay();
+      const row = overlay.responseTemplates.find((item) => item.id === id);
+      if (!row) missing("Snabbsvaret");
+      if (body.title !== undefined) {
+        const title = body.title.trim();
+        if (!title) invalid("Skriv en titel", { title: "Obligatoriskt" });
+        row.title = title;
+      }
+      if (body.body !== undefined) {
+        const text = body.body.trim();
+        if (!text) invalid("Skriv en text", { body: "Obligatoriskt" });
+        row.body = text;
+      }
+      if (body.category !== undefined) row.category = body.category.trim() || "allmänt";
+      if (body.sortOrder !== undefined) row.sortOrder = body.sortOrder;
+      row.updatedAt = new Date().toISOString();
+      writeOverlay(overlay);
+      return row;
+    }),
+    deleteResponseTemplate: (id) => exclusive(async () => {
+      const overlay = readOverlay();
+      const before = overlay.responseTemplates.length;
+      overlay.responseTemplates = overlay.responseTemplates.filter((row) => row.id !== id);
+      if (overlay.responseTemplates.length === before) missing("Snabbsvaret");
+      writeOverlay(overlay);
+    }),
+    useResponseTemplate: (id) => exclusive(async () => {
+      const overlay = readOverlay();
+      const row = overlay.responseTemplates.find((item) => item.id === id);
+      if (!row) missing("Snabbsvaret");
+      row.usageCount += 1;
+      row.lastUsedAt = new Date().toISOString();
+      row.updatedAt = row.lastUsedAt;
+      writeOverlay(overlay);
+      return row;
     }),
   };
 }
