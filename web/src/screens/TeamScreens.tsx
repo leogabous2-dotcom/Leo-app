@@ -1,16 +1,68 @@
 import { useState } from "react";
 import { api, errorText } from "../api/client";
-import type { Employee } from "../api/types";
+import type { Employee, KpiEntry } from "../api/types";
 import { useApp } from "../app/context";
 import type { TeamView } from "../app/router";
 import { useLoad } from "../app/useLoad";
 import { Icon } from "../components/Icons";
-import { EmptyState, LoadGate, SearchButton, SearchField, Segmented } from "../components/Ui";
+import { EmptyState, LoadGate, SearchButton, SearchField, Segmented, Switch } from "../components/Ui";
 import { formatBirthday, formatStartDate } from "../lib/celebrations";
+import { needsCoachingFollowUp, rubricSummary } from "../lib/coaching";
+import {
+  formatAht, formatKpiDelta, kpiSeries, kpiTrend, lastSparkValues, sparklinePoints, teamKpiSnapshot, type KpiMetric,
+} from "../lib/kpi";
+import { onboardingProgress } from "../lib/onboarding";
 import { initials } from "../lib/text";
 import { addDays, compactClock, dayOfMonth, formatDay, formatHm, formatWeekRange, isoWeek, localDate, mondayOf, spansNextDay, stockholmToday, weekdayShort } from "../lib/time";
 import { svCount, t } from "../strings";
-import { absenceLabel, coachLabel } from "./forms";
+import { absenceLabel, coachLabel, sessionKindLabel } from "./forms";
+
+function Sparkline({ values, label }: { values: number[]; label: string }) {
+  const points = sparklinePoints(values);
+  if (!points) return null;
+  return (
+    <svg className="spark" viewBox="0 0 72 24" width="72" height="24" role="img" aria-label={label}>
+      <polyline fill="none" stroke="currentColor" strokeWidth="2" points={points} />
+    </svg>
+  );
+}
+
+function metricLabel(metric: KpiMetric): string {
+  if (metric === "csat") return t("kpi.csat");
+  if (metric === "fcr") return t("kpi.fcr");
+  return t("kpi.aht");
+}
+
+function formatMetric(metric: KpiMetric, value: number | null): string {
+  if (value == null) return t("kpi.noValue");
+  if (metric === "aht") return formatAht(value);
+  return `${Math.round(value * 10) / 10} %`;
+}
+
+function KpiTile({ metric, entries }: { metric: KpiMetric; entries: KpiEntry[] }) {
+  const series = kpiSeries(entries, metric);
+  const trend = kpiTrend(series, metric === "aht");
+  const arrow = trend.direction === "up" ? "↑" : trend.direction === "down" ? "↓" : trend.direction === "flat" ? "→" : "";
+  const trendWord = trend.direction === "up" ? t("kpi.up") : trend.direction === "down" ? t("kpi.down") : t("kpi.flat");
+  const quality = trend.improved == null ? trendWord : trend.improved ? t("kpi.better") : t("kpi.worse");
+  const deltaText = trend.delta == null ? "" : formatKpiDelta(metric, trend.delta);
+  const accessible = trend.delta == null
+    ? `${metricLabel(metric)} ${formatMetric(metric, trend.latest)}`
+    : t("kpi.vsPrevious", { metric: metricLabel(metric), delta: `${arrow} ${deltaText}`.trim(), trend: quality });
+  return (
+    <div className="kpi-tile">
+      <span className="muted">{metricLabel(metric)}</span>
+      {metric === "aht" ? <span className="muted kpi-hint">{t("kpi.lowerBetter")}</span> : null}
+      <strong>{formatMetric(metric, trend.latest)}</strong>
+      {trend.delta != null ? (
+        <span className="kpi-delta" aria-label={accessible}>
+          <span aria-hidden="true">{arrow} {deltaText}</span>
+        </span>
+      ) : <span className="sr-only">{accessible}</span>}
+      <Sparkline values={lastSparkValues(series)} label={metricLabel(metric)} />
+    </div>
+  );
+}
 
 export function TeamScreen() {
   const { route, navigate, openSheet, epoch, openSearch } = useApp();
@@ -20,16 +72,19 @@ export function TeamScreen() {
   const load = useLoad(async () => {
     const from = addDays(monday, -1);
     const to = addDays(monday, 8);
-    const [employees, areas, shifts, absences] = await Promise.all([
+    const [employees, areas, shifts, absences, kpiEntries] = await Promise.all([
       api.employees(),
       api.workAreas(),
       api.shifts({ from, to }),
       api.absences(),
+      api.kpiEntries(),
     ]);
-    return { employees, areas, shifts, absences };
+    return { employees, areas, shifts, absences, kpiEntries };
   }, [monday, epoch]);
   const [query, setQuery] = useState("");
   const [showArchived, setShowArchived] = useState(false);
+  const [kpiDays, setKpiDays] = useState<7 | 30>(7);
+  const [showTeamKpi, setShowTeamKpi] = useState(true);
 
   function setView(next: TeamView) {
     navigate({ name: "team", view: next, monday }, "replace");
@@ -37,7 +92,8 @@ export function TeamScreen() {
 
   return (
     <LoadGate load={load}>
-      {({ employees, areas, shifts, absences }) => {
+      {({ employees, areas, shifts, absences, kpiEntries }) => {
+        const teamKpi = teamKpiSnapshot(kpiEntries, today, kpiDays);
         const active = employees.filter((employee) => employee.active);
         const q = query.trim().toLocaleLowerCase("sv");
         const agents = employees.filter((employee) => {
@@ -81,6 +137,27 @@ export function TeamScreen() {
 
             {view === "agents" ? (
               <>
+                <div className="card stack">
+                  <div className="spread">
+                    <h2 className="section-label" style={{ margin: 0 }}>{t("kpi.teamTitle")}</h2>
+                    <button type="button" className="btn ghost inline" onClick={() => setShowTeamKpi((v) => !v)}>{showTeamKpi ? t("common.close") : t("common.seeAll")}</button>
+                  </div>
+                  {showTeamKpi ? (
+                    <>
+                      <div className="wrap">
+                        <button type="button" className="chip" aria-pressed={kpiDays === 7} onClick={() => setKpiDays(7)}>{t("kpi.days7")}</button>
+                        <button type="button" className="chip" aria-pressed={kpiDays === 30} onClick={() => setKpiDays(30)}>{t("kpi.days30")}</button>
+                      </div>
+                      <p className="muted" style={{ margin: 0 }}>{teamKpi.source === "team" ? t("kpi.teamSource") : t("kpi.averageSource")}</p>
+                      <div className="kpi-grid">
+                        <div className="kpi-tile"><span className="muted">{t("kpi.csat")}</span><strong>{formatMetric("csat", teamKpi.csat)}</strong></div>
+                        <div className="kpi-tile"><span className="muted">{t("kpi.fcr")}</span><strong>{formatMetric("fcr", teamKpi.fcr)}</strong></div>
+                        <div className="kpi-tile"><span className="muted">{t("kpi.aht")}</span><strong>{formatMetric("aht", teamKpi.ahtSeconds)}</strong></div>
+                      </div>
+                      <button type="button" className="btn secondary" onClick={() => openSheet({ kind: "kpi", employeeId: null })}>{t("kpi.add")}</button>
+                    </>
+                  ) : null}
+                </div>
                 <SearchField label={t("team.search")} value={query} onChange={setQuery} />
                 <button type="button" className="btn ghost" onClick={() => setShowArchived((v) => !v)}>{showArchived ? t("team.hideArchived") : t("team.showArchived")}</button>
                 {agents.length === 0 ? (
@@ -245,6 +322,9 @@ export function EmployeeScreen() {
               {(employee.startDate ?? employee.startedOn) ? (
                 <p className="muted" style={{ margin: "4px 0 0" }}>{t("agent.startDate")}: {formatStartDate(employee.startDate ?? employee.startedOn, today)}</p>
               ) : null}
+              {employee.coachingSessions[0] ? (
+                <p className="muted" style={{ margin: "4px 0 0" }}>{t("qa.latest")}: {formatDay(employee.coachingSessions[0].date)} · {sessionKindLabel(employee.coachingSessions[0].kind)}</p>
+              ) : null}
               <div className="wrap" style={{ marginTop: 8 }}>
                 {employee.phone ? <a className="btn secondary inline" href={`tel:${employee.phone}`}>{t("agent.call")}</a> : null}
                 {employee.email ? <a className="btn secondary inline" href={`mailto:${employee.email}`}>{t("agent.email")}</a> : null}
@@ -261,6 +341,107 @@ export function EmployeeScreen() {
             </section>
             {employee.skills ? <section><h2 className="section-label">{t("agent.skills")}</h2><p style={{ margin: 0 }}>{employee.skills}</p></section> : null}
             {employee.goals ? <section><h2 className="section-label">{t("agent.goals")}</h2><p style={{ margin: 0 }}>{employee.goals}</p></section> : null}
+
+            {(() => {
+              const progress = onboardingProgress(employee.onboardingItems);
+              const hide = employee.hideOnboardingWhenDone && progress.total > 0 && progress.done === progress.total;
+              if (hide) return null;
+              return (
+                <section>
+                  <div className="spread">
+                    <h2 className="section-label" style={{ margin: 0 }}>{t("onboard.title")}</h2>
+                    <button type="button" className="btn ghost inline" onClick={() => openSheet({ kind: "onboarding", employeeId: employee.id, items: employee.onboardingItems })}>{t("onboard.edit")}</button>
+                  </div>
+                  <p style={{ margin: "8px 0" }}>{t("onboard.progress", progress)} · {t("onboard.percent", { percent: progress.percent })}</p>
+                  <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress.percent} aria-label={t("onboard.title")}>
+                    <span style={{ width: `${progress.percent}%` }} />
+                  </div>
+                  {employee.onboardingItems.length === 0 ? (
+                    <p className="muted">{t("onboard.empty")}</p>
+                  ) : (
+                    <div className="list" style={{ marginTop: 8 }}>
+                      {employee.onboardingItems.map((item) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          className="check-line"
+                          aria-pressed={item.done}
+                          onClick={() => { void api.patchOnboardingItem(item.id, { done: !item.done }).then(bump); }}
+                        >
+                          <span className="check" aria-checked={item.done} aria-hidden="true"><span className="check-box">{item.done ? "✓" : ""}</span></span>
+                          <span className={item.done ? "done-title" : ""}>{item.label}{item.dueDayOffset != null ? ` · ${t("onboard.day", { n: item.dueDayOffset })}` : ""}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                  {employee.onboardingItems.length === 0 ? (
+                    <button type="button" className="btn secondary" onClick={() => { void api.seedOnboarding(employee.id).then(bump); }}>{t("onboard.seed")}</button>
+                  ) : null}
+                  <Switch
+                    checked={employee.hideOnboardingWhenDone}
+                    onChange={(hidden) => { void api.setOnboardingHidden(employee.id, hidden).then(bump); }}
+                    label={t("onboard.hide")}
+                  />
+                </section>
+              );
+            })()}
+
+            <section>
+              <div className="spread">
+                <h2 className="section-label" style={{ margin: 0 }}>{t("qa.title")}</h2>
+                <button type="button" className="btn ghost inline" onClick={() => openSheet({ kind: "qa", employeeId: employee.id })}>{t("qa.add")}</button>
+              </div>
+              {employee.coachingSessions.length === 0 ? <p className="muted">{t("qa.empty")}</p> : (
+                <div className="list" style={{ marginTop: 8 }}>
+                  {employee.coachingSessions.map((session) => (
+                    <article key={session.id} className="card">
+                      <button type="button" className="plain-hit" onClick={() => openSheet({ kind: "qa", employeeId: employee.id, session })}>
+                        <div className="spread">
+                          <span className="badge accent">{sessionKindLabel(session.kind)}</span>
+                          <span className="muted">{formatDay(session.date)}</span>
+                        </div>
+                        <p style={{ margin: "8px 0 0" }}>{session.notes}</p>
+                        <div className="wrap" style={{ marginTop: 8 }}>
+                          {session.score != null ? <span className="badge">{t("qa.scoreValue", { n: session.score })}</span> : null}
+                          {session.caseId ? <span className="badge">{t("qa.case")} {session.caseId}</span> : null}
+                        </div>
+                        {rubricSummary(session.rubric) ? <p className="muted" style={{ margin: "8px 0 0" }}>{rubricSummary(session.rubric)}</p> : null}
+                      </button>
+                      {needsCoachingFollowUp(session) ? (
+                        <button type="button" className="btn secondary" onClick={() => { void api.createCoachingFollowUp(session.id).then(bump).catch((err) => openSheet({ kind: "confirm", title: t("state.saveError"), body: errorText(err), confirm: t("common.close"), onConfirm: () => {} })); }}>{t("qa.makeFollowUp")}</button>
+                      ) : null}
+                    </article>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            <section>
+              <div className="spread">
+                <h2 className="section-label" style={{ margin: 0 }}>{t("kpi.title")}</h2>
+                <button type="button" className="btn ghost inline" onClick={() => openSheet({ kind: "kpi", employeeId: employee.id })}>{t("kpi.add")}</button>
+              </div>
+              <div className="kpi-grid" style={{ marginTop: 8 }}>
+                <KpiTile metric="csat" entries={employee.kpiEntries} />
+                <KpiTile metric="fcr" entries={employee.kpiEntries} />
+                <KpiTile metric="aht" entries={employee.kpiEntries} />
+              </div>
+              {employee.kpiEntries.length === 0 ? <p className="muted">{t("kpi.empty")}</p> : (
+                <div className="list" style={{ marginTop: 8 }}>
+                  {employee.kpiEntries.map((entry) => (
+                    <button key={entry.id} type="button" className="card" style={{ textAlign: "left" }} onClick={() => openSheet({ kind: "kpi", employeeId: employee.id, entry })}>
+                      <strong>{formatDay(entry.date)}</strong>
+                      <span className="muted" style={{ display: "block" }}>
+                        {entry.csat != null ? `${t("kpi.csat")} ${entry.csat} %` : ""}
+                        {entry.fcr != null ? ` · ${t("kpi.fcr")} ${entry.fcr} %` : ""}
+                        {entry.ahtSeconds != null ? ` · ${t("kpi.aht")} ${formatAht(entry.ahtSeconds)}` : ""}
+                        {entry.volume != null ? ` · ${entry.volume} ${t("kpi.volume").toLocaleLowerCase("sv")}` : ""}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
 
             <section>
               <div className="spread">

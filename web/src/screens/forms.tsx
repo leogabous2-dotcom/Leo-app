@@ -1,9 +1,12 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { api, errorText, isLocalMode } from "../api/client";
 import type {
-  Absence, AbsenceKind, CoachingKind, Employee, FollowUp, FollowUpRepeat, FollowUpTag, NoteTag, ResponseTemplate, Shift, ShiftTemplate,
+  Absence, AbsenceKind, CoachingKind, CoachingRubric, CoachingSession, CoachingSessionKind, Employee, FollowUp, FollowUpRepeat, FollowUpTag,
+  KpiEntry, NoteTag, OnboardingItem, OnboardingTemplateItem, ResponseTemplate, RubricScore, Shift, ShiftTemplate,
   Task, TaskPriority, WorkArea,
 } from "../api/types";
+import { formatAht, parseAht } from "../lib/kpi";
+import { RUBRIC_KEYS, type RubricKey } from "../lib/coaching";
 import { useApp } from "../app/context";
 import { FieldError, Segmented, Switch } from "../components/Ui";
 import { addDays, formatHm, hm, localDate, mondayOf, nextFullHour, shiftInterval, stockholmDateTime, stockholmToday } from "../lib/time";
@@ -14,6 +17,7 @@ const NOTE_TAGS: NoteTag[] = ["one_on_one", "coaching", "escalation", "handover"
 const REPEATS: FollowUpRepeat[] = ["none", "daily", "weekly", "biweekly", "every4weeks", "monthly"];
 const ABSENCE_KINDS: AbsenceKind[] = ["sick", "vab", "vacation", "leave", "other", "late"];
 const COACH_KINDS: CoachingKind[] = ["praise", "development", "one_on_one", "coaching"];
+const SESSION_KINDS: CoachingSessionKind[] = ["coaching", "qa", "praise", "development"];
 
 function followTagLabel(tag: FollowUpTag): string {
   if (tag === "escalation") return t("follow.tag.escalation");
@@ -47,6 +51,19 @@ function coachLabel(kind: CoachingKind): string {
   if (kind === "development") return t("coach.development");
   if (kind === "one_on_one") return t("coach.oneOnOne");
   return t("coach.coaching");
+}
+
+function sessionKindLabel(kind: CoachingSessionKind): string {
+  if (kind === "qa") return t("qa.kind.qa");
+  if (kind === "praise") return t("qa.kind.praise");
+  if (kind === "development") return t("qa.kind.development");
+  return t("qa.kind.coaching");
+}
+
+function rubricKeyLabel(key: RubricKey): string {
+  if (key === "greeting") return t("qa.greeting");
+  if (key === "resolution") return t("qa.resolution");
+  return t("qa.documentation");
 }
 
 function usePeopleAndAreas() {
@@ -946,4 +963,359 @@ export function AccountForm({ onLoggedOut }: { onLoggedOut: () => void }) {
   );
 }
 
-export { absenceLabel, coachLabel, followTagLabel, noteTagLabel, repeatLabel, mondayOf };
+export function CoachingSessionForm({ session, employeeId, onDone }: { session?: CoachingSession; employeeId: string; onDone: () => void }) {
+  const { bump } = useApp();
+  const today = stockholmToday();
+  const [kind, setKind] = useState<CoachingSessionKind>(session?.kind ?? "coaching");
+  const [date, setDate] = useState(session?.date ?? today);
+  const [caseId, setCaseId] = useState(session?.caseId ?? "");
+  const [score, setScore] = useState<number | null>(session?.score ?? null);
+  const [rubric, setRubric] = useState<CoachingRubric>(session?.rubric ?? {});
+  const [notes, setNotes] = useState(session?.notes ?? "");
+  const [actionItems, setActionItems] = useState(session?.actionItems ?? "");
+  const [createFollowUp, setCreateFollowUp] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  function toggleRubric(key: RubricKey, value: RubricScore) {
+    setRubric((curr) => ({ ...curr, [key]: curr[key] === value ? undefined : value }));
+  }
+
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    if (!notes.trim()) { setError(t("validation.noteRequired")); return; }
+    setSaving(true);
+    setError(null);
+    const body = {
+      employeeId,
+      kind,
+      date,
+      caseId: caseId.trim() || null,
+      score,
+      rubric,
+      notes: notes.trim(),
+      actionItems: actionItems.trim() || null,
+      createFollowUp: createFollowUp && Boolean(actionItems.trim()) && !session?.followUpReminderId,
+    };
+    try {
+      if (session) await api.patchCoachingSession(session.id, body);
+      else await api.createCoachingSession(body);
+      bump();
+      onDone();
+    } catch (err) {
+      setError(errorText(err));
+      setSaving(false);
+    }
+  }
+
+  async function remove() {
+    if (!session) return;
+    try {
+      await api.deleteCoachingSession(session.id);
+      bump();
+      onDone();
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }
+
+  return (
+    <form onSubmit={save} className="stack">
+      <div>
+        <p className="section-label" style={{ marginTop: 0 }}>{t("qa.kind")}</p>
+        <div className="wrap">
+          {SESSION_KINDS.map((item) => (
+            <button key={item} type="button" className="chip" aria-pressed={kind === item} onClick={() => setKind(item)}>{sessionKindLabel(item)}</button>
+          ))}
+        </div>
+      </div>
+      <label className="block">
+        {t("qa.date")}
+        <input className="field" lang="sv-SE" type="date" value={date} onChange={(e) => e.target.value && setDate(e.target.value)} required />
+      </label>
+      <label className="block">
+        {t("qa.case")} <span className="muted">({t("common.optional")})</span>
+        <input className="field" value={caseId} onChange={(e) => setCaseId(e.target.value)} />
+      </label>
+      <div>
+        <p className="section-label" style={{ marginTop: 0 }}>{t("qa.score")}</p>
+        <div className="wrap">
+          {[1, 2, 3, 4, 5].map((n) => (
+            <button key={n} type="button" className="chip" aria-pressed={score === n} onClick={() => setScore(score === n ? null : n)}>{n}</button>
+          ))}
+        </div>
+      </div>
+      <div>
+        <p className="section-label" style={{ marginTop: 0 }}>{t("qa.rubric")} <span className="muted">({t("common.optional")})</span></p>
+        {RUBRIC_KEYS.map((key) => (
+          <div key={key} className="spread" style={{ marginBottom: 8 }}>
+            <span>{rubricKeyLabel(key)}</span>
+            <div className="wrap">
+              <button type="button" className="chip" aria-pressed={rubric[key] === "good"} onClick={() => toggleRubric(key, "good")}>{t("qa.good")}</button>
+              <button type="button" className="chip" aria-pressed={rubric[key] === "needs_work"} onClick={() => toggleRubric(key, "needs_work")}>{t("qa.needsWork")}</button>
+            </div>
+          </div>
+        ))}
+      </div>
+      <label className="block">
+        {t("qa.notes")}
+        <textarea className="textarea" autoFocus value={notes} onChange={(e) => setNotes(e.target.value)} />
+      </label>
+      <label className="block">
+        {t("qa.actions")} <span className="muted">({t("common.optional")})</span>
+        <textarea className="textarea" value={actionItems} onChange={(e) => setActionItems(e.target.value)} />
+      </label>
+      <Switch
+        checked={createFollowUp}
+        onChange={setCreateFollowUp}
+        label={t("qa.createFollowUp")}
+      />
+      <FieldError>{error}</FieldError>
+      <button className="btn primary" type="submit" disabled={saving}>{t("common.save")}</button>
+      {session ? <button className="btn danger" type="button" onClick={() => void remove()}>{t("qa.delete")}</button> : null}
+    </form>
+  );
+}
+
+export function KpiForm({ entry, employeeId, onDone }: { entry?: KpiEntry; employeeId?: string | null; onDone: () => void }) {
+  const { bump } = useApp();
+  const today = stockholmToday();
+  const { employees, areas } = usePeopleAndAreas();
+  const [date, setDate] = useState(entry?.date ?? today);
+  const [agent, setAgent] = useState(entry?.employeeId ?? employeeId ?? "");
+  const [area, setArea] = useState(entry?.workAreaId ?? "");
+  const [csat, setCsat] = useState(entry?.csat != null ? String(entry.csat) : "");
+  const [fcr, setFcr] = useState(entry?.fcr != null ? String(entry.fcr) : "");
+  const [aht, setAht] = useState(entry?.ahtSeconds != null ? formatAht(entry.ahtSeconds) : "");
+  const [volume, setVolume] = useState(entry?.volume != null ? String(entry.volume) : "");
+  const [notes, setNotes] = useState(entry?.notes ?? "");
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  function optionalPercent(raw: string, label: string): number | null {
+    if (!raw.trim()) return null;
+    const value = Number(raw.replace(",", "."));
+    if (!Number.isFinite(value) || value < 0 || value > 100) throw new Error(label);
+    return value;
+  }
+
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    setSaving(true);
+    setError(null);
+    try {
+      const ahtSeconds = aht.trim() ? parseAht(aht) : null;
+      if (aht.trim() && ahtSeconds == null) { setError(t("kpi.ahtHint")); setSaving(false); return; }
+      const body = {
+        date,
+        employeeId: agent || null,
+        workAreaId: area || null,
+        csat: optionalPercent(csat, t("kpi.csat")),
+        fcr: optionalPercent(fcr, t("kpi.fcr")),
+        ahtSeconds,
+        volume: volume.trim() ? Number(volume) : null,
+        notes: notes.trim() || null,
+      };
+      if (body.volume != null && (!Number.isInteger(body.volume) || body.volume < 0)) {
+        setError(t("kpi.volume"));
+        setSaving(false);
+        return;
+      }
+      if (entry) await api.patchKpiEntry(entry.id, body);
+      else await api.createKpiEntry(body);
+      bump();
+      onDone();
+    } catch (err) {
+      setError(err instanceof Error && !(err as { status?: number }).status ? err.message : errorText(err));
+      setSaving(false);
+    }
+  }
+
+  async function remove() {
+    if (!entry) return;
+    try {
+      await api.deleteKpiEntry(entry.id);
+      bump();
+      onDone();
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }
+
+  return (
+    <form onSubmit={save} className="stack">
+      <label className="block">
+        {t("kpi.date")}
+        <input className="field" lang="sv-SE" type="date" value={date} onChange={(e) => e.target.value && setDate(e.target.value)} required />
+      </label>
+      <label className="block">
+        {t("kpi.employee")} <span className="muted">({t("common.optional")})</span>
+        <select className="select" value={agent} onChange={(e) => setAgent(e.target.value)}>
+          <option value="">{t("kpi.team")}</option>
+          {employees.map((emp) => <option key={emp.id} value={emp.id}>{emp.name}</option>)}
+        </select>
+      </label>
+      <label className="block">
+        {t("kpi.area")} <span className="muted">({t("common.optional")})</span>
+        <select className="select" value={area} onChange={(e) => setArea(e.target.value)}>
+          <option value="">{t("follow.noArea")}</option>
+          {areas.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </select>
+      </label>
+      <div className="row">
+        <label className="block grow">
+          {t("kpi.csat")} (%)
+          <input className="field" inputMode="decimal" value={csat} onChange={(e) => setCsat(e.target.value)} />
+        </label>
+        <label className="block grow">
+          {t("kpi.fcr")} (%)
+          <input className="field" inputMode="decimal" value={fcr} onChange={(e) => setFcr(e.target.value)} />
+        </label>
+      </div>
+      <label className="block">
+        {t("kpi.aht")}
+        <input className="field" value={aht} placeholder="4:30" onChange={(e) => setAht(e.target.value)} />
+        <span className="muted">{t("kpi.ahtHint")}</span>
+      </label>
+      <label className="block">
+        {t("kpi.volume")} <span className="muted">({t("common.optional")})</span>
+        <input className="field" inputMode="numeric" value={volume} onChange={(e) => setVolume(e.target.value)} />
+      </label>
+      <label className="block">
+        {t("kpi.notes")} <span className="muted">({t("common.optional")})</span>
+        <input className="field" value={notes} onChange={(e) => setNotes(e.target.value)} />
+      </label>
+      <FieldError>{error}</FieldError>
+      <button className="btn primary" type="submit" disabled={saving}>{t("common.save")}</button>
+      {entry ? <button className="btn danger" type="button" onClick={() => void remove()}>{t("kpi.delete")}</button> : null}
+    </form>
+  );
+}
+
+export function OnboardingEditorForm({ employeeId, items, onDone }: { employeeId: string; items: OnboardingItem[]; onDone: () => void }) {
+  const { bump } = useApp();
+  const [rows, setRows] = useState(items);
+  const [label, setLabel] = useState("");
+  const [error, setError] = useState<string | null>(null);
+
+  async function reload() {
+    setRows(await api.onboardingItems(employeeId));
+    bump();
+  }
+
+  async function add() {
+    if (!label.trim()) { setError(t("onboard.label")); return; }
+    try {
+      await api.createOnboardingItem({ employeeId, label: label.trim() });
+      setLabel("");
+      await reload();
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }
+
+  async function rename(item: OnboardingItem, next: string) {
+    try {
+      await api.patchOnboardingItem(item.id, { label: next });
+      await reload();
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }
+
+  async function remove(item: OnboardingItem) {
+    try {
+      await api.deleteOnboardingItem(item.id);
+      await reload();
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }
+
+  async function seed() {
+    try {
+      await api.seedOnboarding(employeeId);
+      await reload();
+    } catch (err) {
+      setError(errorText(err));
+    }
+  }
+
+  return (
+    <div className="stack">
+      {rows.length === 0 ? (
+        <button type="button" className="btn secondary" onClick={() => void seed()}>{t("onboard.seed")}</button>
+      ) : null}
+      {rows.map((item) => (
+        <div key={item.id} className="row">
+          <input className="field grow" defaultValue={item.label} aria-label={t("onboard.label")} onBlur={(e) => {
+            const next = e.target.value.trim();
+            if (next && next !== item.label) void rename(item, next);
+          }} />
+          <button type="button" className="btn ghost inline" onClick={() => void remove(item)}>{t("common.delete")}</button>
+        </div>
+      ))}
+      <label className="block">
+        {t("onboard.add")}
+        <input className="field" value={label} onChange={(e) => setLabel(e.target.value)} />
+      </label>
+      <FieldError>{error}</FieldError>
+      <button type="button" className="btn primary" onClick={() => void add()}>{t("onboard.add")}</button>
+      <button type="button" className="btn secondary" onClick={onDone}>{t("common.done")}</button>
+    </div>
+  );
+}
+
+export function OnboardingTemplateForm({ onDone }: { onDone: () => void }) {
+  const { bump, toast } = useApp();
+  const [items, setItems] = useState<OnboardingTemplateItem[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    api.onboardingTemplate().then(setItems).catch((err) => setError(errorText(err)));
+  }, []);
+
+  function update(index: number, patch: Partial<OnboardingTemplateItem>) {
+    setItems((curr) => curr.map((item, i) => i === index ? { ...item, ...patch } : item));
+  }
+
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    setSaving(true);
+    setError(null);
+    try {
+      await api.saveOnboardingTemplate(items.map((item, sortOrder) => ({ ...item, label: item.label.trim(), sortOrder })).filter((item) => item.label));
+      bump();
+      toast(t("onboard.saveTemplate"));
+      onDone();
+    } catch (err) {
+      setError(errorText(err));
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form onSubmit={save} className="stack">
+      <p className="muted" style={{ margin: 0 }}>{t("onboard.templateHint")}</p>
+      {items.map((item, index) => (
+        <div key={`${item.sortOrder}-${index}`} className="card stack">
+          <label className="block">
+            {t("onboard.label")}
+            <input className="field" value={item.label} onChange={(e) => update(index, { label: e.target.value })} />
+          </label>
+          <label className="block">
+            {t("onboard.day", { n: item.dueDayOffset ?? 0 })}
+            <input className="field" inputMode="numeric" type="number" min={0} value={item.dueDayOffset ?? 0} onChange={(e) => update(index, { dueDayOffset: Number(e.target.value) })} />
+          </label>
+          <button type="button" className="btn ghost" onClick={() => setItems((curr) => curr.filter((_, i) => i !== index))}>{t("common.delete")}</button>
+        </div>
+      ))}
+      <button type="button" className="btn secondary" onClick={() => setItems((curr) => [...curr, { label: "", dueDayOffset: 0, sortOrder: curr.length }])}>{t("onboard.add")}</button>
+      <FieldError>{error}</FieldError>
+      <button className="btn primary" type="submit" disabled={saving}>{t("onboard.saveTemplate")}</button>
+    </form>
+  );
+}
+
+export { absenceLabel, coachLabel, followTagLabel, noteTagLabel, repeatLabel, mondayOf, sessionKindLabel };

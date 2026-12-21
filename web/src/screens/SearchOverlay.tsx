@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, errorText } from "../api/client";
-import type { Employee, FollowUp, Note, ResponseTemplate, Task, WorkArea } from "../api/types";
+import type { CoachingSession, Employee, FollowUp, Note, ResponseTemplate, Task, WorkArea } from "../api/types";
 import { useApp } from "../app/context";
 import { copyText } from "../lib/clipboard";
 import { searchApp, type SearchHit } from "../lib/search";
@@ -17,6 +17,7 @@ export function SearchOverlay({ onClose }: { onClose: () => void }) {
     followUps: FollowUp[];
     tasks: Task[];
     notes: Note[];
+    coachingSessions: CoachingSession[];
     templates: ResponseTemplate[];
     areas: WorkArea[];
   } | null>(null);
@@ -28,10 +29,11 @@ export function SearchOverlay({ onClose }: { onClose: () => void }) {
       api.followUps(),
       api.tasks(),
       api.notes(),
+      api.coachingSessions(),
       api.responseTemplates(),
       api.workAreas(),
-    ]).then(([employees, followUps, tasks, notes, templates, areas]) => {
-      setData({ employees, followUps, tasks, notes, templates, areas });
+    ]).then(([employees, followUps, tasks, notes, coachingSessions, templates, areas]) => {
+      setData({ employees, followUps, tasks, notes, coachingSessions, templates, areas });
     }).catch((err) => toast(errorText(err, t("state.loadError"))));
   }, [toast]);
 
@@ -78,6 +80,15 @@ export function SearchOverlay({ onClose }: { onClose: () => void }) {
     if (hit.group === "notes") {
       onClose();
       navigate({ name: "note", id: hit.id });
+      return;
+    }
+    if (hit.group === "coaching") {
+      const session = data.coachingSessions.find((row) => row.id === hit.id);
+      onClose();
+      if (session) {
+        navigate({ name: "employee", id: session.employeeId });
+        openSheet({ kind: "qa", employeeId: session.employeeId, session });
+      }
       return;
     }
     if (hit.group === "templates") {

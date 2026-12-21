@@ -1,6 +1,7 @@
-import type { Employee, FollowUp, Note, ResponseTemplate, Task, WorkArea } from "../api/types";
+import type { CoachingSession, Employee, FollowUp, Note, ResponseTemplate, Task, WorkArea } from "../api/types";
+import { coachingSessionKindLabel } from "./coaching";
 
-export type SearchGroupId = "employees" | "followUps" | "tasks" | "notes" | "templates" | "areas";
+export type SearchGroupId = "employees" | "followUps" | "tasks" | "notes" | "coaching" | "templates" | "areas";
 
 export type SearchHit = {
   id: string;
@@ -20,6 +21,7 @@ export const SEARCH_GROUP_ORDER: { id: SearchGroupId; label: string }[] = [
   { id: "followUps", label: "Uppföljningar" },
   { id: "tasks", label: "Uppgifter" },
   { id: "notes", label: "Anteckningar" },
+  { id: "coaching", label: "Coaching" },
   { id: "templates", label: "Snabbsvar" },
   { id: "areas", label: "Arbetsområden" },
 ];
@@ -44,8 +46,10 @@ export function searchApp(query: string, data: {
   followUps: FollowUp[];
   tasks: Task[];
   notes: Note[];
+  coachingSessions?: CoachingSession[];
   templates: ResponseTemplate[];
   areas: WorkArea[];
+  employeesById?: Map<string, string>;
 }): SearchGroup[] {
   const q = query.trim();
   if (q.length < 1) return [];
@@ -70,6 +74,12 @@ export function searchApp(query: string, data: {
     q,
   )).map((row) => hit("notes", row.id, row.title || row.body.split("\n")[0] || row.body, row.body));
 
+  const names = data.employeesById ?? new Map(data.employees.map((row) => [row.id, row.name]));
+  const coaching = (data.coachingSessions ?? []).filter((row) => matchesQuery(
+    `${coachingSessionKindLabel(row.kind)} ${row.notes} ${row.actionItems ?? ""} ${row.caseId ?? ""} ${names.get(row.employeeId) ?? ""}`,
+    q,
+  )).map((row) => hit("coaching", row.id, names.get(row.employeeId) ?? coachingSessionKindLabel(row.kind), row.notes));
+
   const templates = data.templates.filter((row) => matchesQuery(
     `${row.title} ${row.category} ${row.body}`,
     q,
@@ -79,7 +89,7 @@ export function searchApp(query: string, data: {
     .map((row) => hit("areas", row.id, row.name, ""));
 
   const grouped: Record<SearchGroupId, SearchHit[]> = {
-    employees, followUps, tasks, notes, templates, areas,
+    employees, followUps, tasks, notes, coaching, templates, areas,
   };
 
   return SEARCH_GROUP_ORDER
