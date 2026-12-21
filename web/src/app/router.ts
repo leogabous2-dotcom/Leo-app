@@ -11,8 +11,8 @@ export type Route =
   | { name: "team"; view: TeamView; monday: string }
   | { name: "employee"; id: string }
   | { name: "presets" }
-  | { name: "followups"; view?: "followups" | "incidents"; incidentId?: string }
-  | { name: "notes"; employeeId?: string; workAreaId?: string; tag?: NoteTag; view?: "notes" | "replies" }
+  | { name: "followups"; view?: "followups" | "incidents" | "trends"; incidentId?: string; trendId?: string }
+  | { name: "notes"; employeeId?: string; workAreaId?: string; tag?: NoteTag; view?: "notes" | "replies" | "contacts"; contactId?: string }
   | { name: "note"; id: string; employeeId?: string; workAreaId?: string; tag?: NoteTag };
 
 /** Vite base without the trailing slash. Empty when the app is served at `/`. */
@@ -58,17 +58,25 @@ export function parseRoute(pathname: string, search = "", now = new Date(), base
     return { name: "team", view: teamView(params.get("vy")), monday };
   }
   if (head === "uppfoljningar") {
+    const view = params.get("vy") === "driftlogg" ? "incidents" as const : params.get("vy") === "kundtrender" ? "trends" as const : undefined;
     return {
       name: "followups",
-      ...(params.get("vy") === "driftlogg" ? { view: "incidents" as const } : {}),
+      ...(view ? { view } : {}),
       ...(params.get("storning") ? { incidentId: params.get("storning") ?? undefined } : {}),
+      ...(params.get("trend") ? { trendId: params.get("trend") ?? undefined } : {}),
     };
   }
   if (head === "anteckningar") {
     const link = { ...(employeeId ? { employeeId } : {}), ...(workAreaId ? { workAreaId } : {}), ...(tag ? { tag } : {}) };
     if (parts[1] === "ny") return { name: "note", id: "new", ...link };
     if (parts[1]) return { name: "note", id: parts[1], ...link };
-    return { name: "notes", ...link, ...(params.get("vy") === "snabbsvar" ? { view: "replies" as const } : {}) };
+    const view = params.get("vy") === "snabbsvar" ? "replies" as const : params.get("vy") === "kontakter" ? "contacts" as const : undefined;
+    return {
+      name: "notes",
+      ...link,
+      ...(view ? { view } : {}),
+      ...(params.get("kontakt") ? { contactId: params.get("kontakt") ?? undefined } : {}),
+    };
   }
   return { name: "today", date: params.get("datum") || today };
 }
@@ -105,15 +113,17 @@ function hrefPath(route: Route, now: Date): string {
       return "/team/passmallar";
     case "followups":
       return "/uppfoljningar" + q({
-        vy: route.view === "incidents" ? "driftlogg" : undefined,
+        vy: route.view === "incidents" ? "driftlogg" : route.view === "trends" ? "kundtrender" : undefined,
         storning: route.incidentId,
+        trend: route.trendId,
       });
     case "notes":
       return "/anteckningar" + q({
         anstalld: route.employeeId,
         omrade: route.workAreaId,
         tag: route.tag,
-        vy: route.view === "replies" ? "snabbsvar" : undefined,
+        vy: route.view === "replies" ? "snabbsvar" : route.view === "contacts" ? "kontakter" : undefined,
+        kontakt: route.contactId,
       });
     case "note":
       return `/anteckningar/${route.id}` + q({ anstalld: route.employeeId, omrade: route.workAreaId, tag: route.tag });

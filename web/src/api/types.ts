@@ -463,6 +463,69 @@ export type NoteQuery = {
   tag?: NoteTag;
 };
 
+export type QuickCaptureStatus = "inbox" | "converted" | "dismissed";
+export type QuickCaptureTarget = "reminder" | "task" | "note";
+
+export type QuickCapture = {
+  id: string;
+  text: string;
+  createdAt: string;
+  status: QuickCaptureStatus;
+  convertedTo?: { type: QuickCaptureTarget; id: string } | null;
+};
+
+export type TeamPulseMood = "calm" | "normal" | "busy";
+
+export type TeamPulse = {
+  id: string;
+  date: string;
+  mood: TeamPulseMood;
+  note?: string;
+  updatedAt: string;
+};
+
+export type ContactTrend = {
+  id: string;
+  label: string;
+  workAreaId?: string | null;
+  archived: boolean;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type ContactTrendWrite = {
+  label?: string;
+  workAreaId?: string | null;
+  archived?: boolean;
+  sortOrder?: number;
+};
+
+export type ContactTrendCount = {
+  trendId: string;
+  weekStart: string;
+  count: number;
+};
+
+export type EscalationContact = {
+  id: string;
+  name: string;
+  area: string;
+  contact: string;
+  notes?: string;
+  sortOrder: number;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type EscalationContactWrite = {
+  name?: string;
+  area?: string;
+  contact?: string;
+  notes?: string;
+  sortOrder?: number;
+};
+
 export type LeoApi = {
   me: () => Promise<{ user: User }>;
   login: (email: string, password: string) => Promise<{ user: User }>;
@@ -558,4 +621,26 @@ export type LeoApi = {
   createBreak: (body: BreakWrite) => Promise<BreakSlot>;
   patchBreak: (id: string, body: BreakWrite) => Promise<BreakSlot>;
   deleteBreak: (id: string) => Promise<void>;
+
+  quickCaptures: () => Promise<QuickCapture[]>;
+  createQuickCapture: (text: string) => Promise<QuickCapture>;
+  convertQuickCapture: (id: string, convertedTo: { type: QuickCaptureTarget; id: string }) => Promise<QuickCapture>;
+  dismissQuickCapture: (id: string) => Promise<QuickCapture>;
+  restoreQuickCapture: (id: string) => Promise<QuickCapture>;
+
+  teamPulses: () => Promise<TeamPulse[]>;
+  teamPulse: (date?: string) => Promise<TeamPulse | null>;
+  upsertTeamPulse: (date: string, mood: TeamPulseMood | null, note?: string | null) => Promise<TeamPulse | null>;
+
+  contactTrends: () => Promise<ContactTrend[]>;
+  createContactTrend: (body: ContactTrendWrite) => Promise<ContactTrend>;
+  patchContactTrend: (id: string, body: ContactTrendWrite) => Promise<ContactTrend>;
+  contactTrendCounts: (weekStart?: string) => Promise<ContactTrendCount[]>;
+  bumpContactTrend: (trendId: string, weekStart: string, delta: number) => Promise<ContactTrendCount>;
+  resetContactTrendWeek: (weekStart: string) => Promise<void>;
+
+  escalationContacts: () => Promise<EscalationContact[]>;
+  createEscalationContact: (body: EscalationContactWrite) => Promise<EscalationContact>;
+  patchEscalationContact: (id: string, body: EscalationContactWrite) => Promise<EscalationContact>;
+  deleteEscalationContact: (id: string) => Promise<void>;
 };

@@ -2,9 +2,11 @@ import { ApiError } from "./errors";
 import type {
   Absence, AbsenceKind, AbsenceWrite, BreakKind, BreakSlot, BreakWrite, ChecklistState, ChecklistTemplateId, CoachingEntry, CoachingKind, CoachingRubric, CoachingSession,
   CoachingSessionKind, CoachingSessionWrite, CoachingWrite, Employee, EmployeeWrite, FollowUp, FollowUpRepeat, FollowUpTag, FollowUpWrite,
+  ContactTrend, ContactTrendCount, ContactTrendWrite, EscalationContact, EscalationContactWrite,
   Incident, IncidentWrite, KpiEntry, KpiEntryWrite, LanguageLevel, LeoApi, Note, NoteQuery, NoteTag, NoteWrite, OnboardingItem, OnboardingItemWrite, OnboardingTemplateItem,
-  ResponseTemplate, ResponseTemplateWrite, RubricScore, Shift, ShiftTemplate, ShiftWrite, SkillLevel, SnoozeKind, Task, TaskPriority, TaskStatus, TaskWrite, TemplateWrite, User, WorkArea, WorkAreaWrite,
+  QuickCapture, QuickCaptureStatus, QuickCaptureTarget, ResponseTemplate, ResponseTemplateWrite, RubricScore, Shift, ShiftTemplate, ShiftWrite, SkillLevel, SnoozeKind, Task, TaskPriority, TaskStatus, TaskWrite, TeamPulse, TeamPulseMood, TemplateWrite, User, WorkArea, WorkAreaWrite,
 } from "./types";
+import { isTeamPulseMood, pulseOnDate } from "../lib/teamPulse";
 import { normalizeBirthday, parseBirthday } from "../lib/celebrations";
 import { coachingFollowUpTitle, normalizeRubric } from "../lib/coaching";
 import { cloneOnboardingTemplate, DEFAULT_ONBOARDING_TEMPLATE, seedOnboardingItems, sortOnboardingItems } from "../lib/onboarding";
@@ -44,6 +46,8 @@ const NOTE_TAGS = new Set<NoteTag>(["one_on_one", "coaching", "escalation", "han
 const PRIORITIES = new Set<TaskPriority>(["low", "normal", "high"]);
 const STATUSES = new Set<TaskStatus>(["todo", "in_progress", "done"]);
 const BREAK_KINDS = new Set<BreakKind>(["break", "lunch"]);
+const CAPTURE_STATUSES = new Set<QuickCaptureStatus>(["inbox", "converted", "dismissed"]);
+const CAPTURE_TARGETS = new Set<QuickCaptureTarget>(["reminder", "task", "note"]);
 const HM = /^([01]\d|2[0-3]):[0-5]\d$/;
 
 export interface KeyValueStorage {
@@ -75,6 +79,11 @@ type Db = {
   onboardingTemplate: OnboardingTemplateItem[];
   incidents: Incident[];
   breaks: BreakSlot[];
+  quickCaptures: QuickCapture[];
+  teamPulses: TeamPulse[];
+  contactTrends: ContactTrend[];
+  contactTrendCounts: ContactTrendCount[];
+  escalationContacts: EscalationContact[];
 };
 
 function cmp(a: string, b: string): number {
@@ -399,6 +408,8 @@ export function parseBackup(raw: unknown): Db {
     });
     const employeeIds = new Set(employees.map((row) => row.id));
     const areaIds = new Set(workAreas.map((row) => row.id));
+    const contactTrends = parseContactTrends(raw.contactTrends, areaIds);
+    const trendIds = new Set(contactTrends.map((row) => row.id));
     const cleanedEmployees = employees.map((employee) => ({
       ...employee,
       workAreaIds: employee.workAreaIds.filter((id) => areaIds.has(id)),
@@ -441,6 +452,15 @@ export function parseBackup(raw: unknown): Db {
       onboardingTemplate: parseOnboardingTemplate(raw.onboardingTemplate),
       incidents: parseIncidents(raw.incidents, areaIds),
       breaks: parseBreaks(raw.breaks, employeeIds, areaIds),
+      quickCaptures: parseQuickCaptures(raw.quickCaptures, {
+        reminder: new Set(followUps.map((row) => row.id)),
+        task: new Set(tasks.map((row) => row.id)),
+        note: new Set(notes.map((row) => row.id)),
+      }),
+      teamPulses: parseTeamPulses(raw.teamPulses),
+      contactTrends,
+      contactTrendCounts: parseContactTrendCounts(raw.contactTrendCounts).filter((row) => trendIds.has(row.trendId)),
+      escalationContacts: parseEscalationContacts(raw.escalationContacts),
     };
   } catch (err) {
     if (err instanceof ApiError) throw err;
@@ -617,6 +637,91 @@ function parseBreaks(raw: unknown, employeeIds: Set<string>, areaIds: Set<string
   });
 }
 
+function parseQuickCaptures(
+  raw: unknown,
+  targets: { reminder: Set<string>; task: Set<string>; note: Set<string> },
+): QuickCapture[] {
+  return asArrayOrEmpty(raw).flatMap((row) => {
+    if (!isRecord(row) || !reqString(row.id) || typeof row.text !== "string" || !row.text.trim()) return [];
+    const status = CAPTURE_STATUSES.has(row.status as QuickCaptureStatus) ? row.status as QuickCaptureStatus : "inbox";
+    let convertedTo: QuickCapture["convertedTo"] = null;
+    if (isRecord(row.convertedTo) && CAPTURE_TARGETS.has(row.convertedTo.type as QuickCaptureTarget) && typeof row.convertedTo.id === "string") {
+      const type = row.convertedTo.type as QuickCaptureTarget;
+      if (targets[type].has(row.convertedTo.id)) convertedTo = { type, id: row.convertedTo.id };
+    }
+    return [{
+      id: row.id,
+      text: row.text.trim(),
+      createdAt: typeof row.createdAt === "string" ? row.createdAt : nowIso(),
+      status: status === "converted" && !convertedTo ? "inbox" : status,
+      convertedTo,
+    }];
+  });
+}
+
+function parseTeamPulses(raw: unknown): TeamPulse[] {
+  const latest = new Map<string, TeamPulse>();
+  for (const row of asArrayOrEmpty(raw)) {
+    if (!isRecord(row) || !reqString(row.id) || typeof row.date !== "string" || !DATE_ONLY.test(row.date) || !isTeamPulseMood(row.mood)) continue;
+    const pulse: TeamPulse = {
+      id: row.id,
+      date: row.date,
+      mood: row.mood,
+      updatedAt: typeof row.updatedAt === "string" ? row.updatedAt : nowIso(),
+    };
+    if (typeof row.note === "string" && row.note.trim()) pulse.note = row.note.trim();
+    const prev = latest.get(pulse.date);
+    if (!prev || pulse.updatedAt > prev.updatedAt || (pulse.updatedAt === prev.updatedAt && pulse.id > prev.id)) {
+      latest.set(pulse.date, pulse);
+    }
+  }
+  return [...latest.values()].sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id));
+}
+
+function parseContactTrends(raw: unknown, areaIds: Set<string>): ContactTrend[] {
+  return asArrayOrEmpty(raw).flatMap((row, index) => {
+    if (!isRecord(row) || !reqString(row.id) || typeof row.label !== "string" || !row.label.trim()) return [];
+    const workAreaId = typeof row.workAreaId === "string" && areaIds.has(row.workAreaId) ? row.workAreaId : null;
+    return [{
+      id: row.id,
+      label: row.label.trim(),
+      workAreaId,
+      archived: row.archived === true,
+      sortOrder: typeof row.sortOrder === "number" ? row.sortOrder : index,
+      createdAt: typeof row.createdAt === "string" ? row.createdAt : nowIso(),
+      updatedAt: typeof row.updatedAt === "string" ? row.updatedAt : nowIso(),
+    }];
+  });
+}
+
+function parseContactTrendCounts(raw: unknown): ContactTrendCount[] {
+  const merged = new Map<string, ContactTrendCount>();
+  for (const row of asArrayOrEmpty(raw)) {
+    if (!isRecord(row) || typeof row.trendId !== "string" || typeof row.weekStart !== "string" || !DATE_ONLY.test(row.weekStart)) continue;
+    const count = typeof row.count === "number" && Number.isFinite(row.count) ? Math.max(0, Math.floor(row.count)) : 0;
+    merged.set(`${row.trendId}:${row.weekStart}`, { trendId: row.trendId, weekStart: row.weekStart, count });
+  }
+  return [...merged.values()];
+}
+
+function parseEscalationContacts(raw: unknown): EscalationContact[] {
+  return asArrayOrEmpty(raw).flatMap((row, index) => {
+    if (!isRecord(row) || !reqString(row.id) || typeof row.name !== "string" || !row.name.trim()) return [];
+    if (typeof row.contact !== "string" || !row.contact.trim()) return [];
+    const notes = typeof row.notes === "string" && row.notes.trim() ? row.notes.trim() : undefined;
+    return [{
+      id: row.id,
+      name: row.name.trim(),
+      area: typeof row.area === "string" && row.area.trim() ? row.area.trim() : "Teknik",
+      contact: row.contact.trim(),
+      ...(notes ? { notes } : {}),
+      sortOrder: typeof row.sortOrder === "number" ? row.sortOrder : index,
+      createdAt: typeof row.createdAt === "string" ? row.createdAt : nowIso(),
+      updatedAt: typeof row.updatedAt === "string" ? row.updatedAt : nowIso(),
+    }];
+  });
+}
+
 function parseResponseTemplates(raw: unknown): ResponseTemplate[] {
   if (raw == null) return [];
   return asArray(raw).map((row, index) => {
@@ -722,6 +827,11 @@ export function createLocalApi(storage?: KeyValueStorage): {
       onboardingTemplate: cloneOnboardingTemplate(DEFAULT_ONBOARDING_TEMPLATE),
       incidents: [],
       breaks: [],
+      quickCaptures: [],
+      teamPulses: [],
+      contactTrends: [],
+      contactTrendCounts: [],
+      escalationContacts: [],
     };
   }
 
@@ -1986,6 +2096,187 @@ export function createLocalApi(storage?: KeyValueStorage): {
       const before = db.breaks.length;
       db.breaks = db.breaks.filter((row) => row.id !== breakId);
       if (db.breaks.length === before) missing("Rasten");
+      write(db);
+    }),
+
+    quickCaptures: () => exclusive(() => read().quickCaptures.slice().sort((a, b) => cmp(b.createdAt, a.createdAt) || cmp(a.id, b.id))),
+    createQuickCapture: (text) => exclusive(() => {
+      const db = read();
+      const value = text.trim();
+      if (!value) invalid("Skriv något att spara", { text: "Obligatoriskt" });
+      const row: QuickCapture = { id: id(), text: value, createdAt: nowIso(), status: "inbox", convertedTo: null };
+      db.quickCaptures.push(row);
+      write(db);
+      return row;
+    }),
+    convertQuickCapture: (captureId, convertedTo) => exclusive(() => {
+      const db = read();
+      const row = db.quickCaptures.find((item) => item.id === captureId);
+      if (!row) missing("Snabbfångsten");
+      if (!CAPTURE_TARGETS.has(convertedTo.type) || !convertedTo.id) invalid("Ogiltig konvertering", { convertedTo: "Ogiltig konvertering" });
+      row.status = "converted";
+      row.convertedTo = { type: convertedTo.type, id: convertedTo.id };
+      write(db);
+      return row;
+    }),
+    dismissQuickCapture: (captureId) => exclusive(() => {
+      const db = read();
+      const row = db.quickCaptures.find((item) => item.id === captureId);
+      if (!row) missing("Snabbfångsten");
+      row.status = "dismissed";
+      row.convertedTo = null;
+      write(db);
+      return row;
+    }),
+    restoreQuickCapture: (captureId) => exclusive(() => {
+      const db = read();
+      const row = db.quickCaptures.find((item) => item.id === captureId);
+      if (!row) missing("Snabbfångsten");
+      row.status = "inbox";
+      row.convertedTo = null;
+      write(db);
+      return row;
+    }),
+
+    teamPulses: () => exclusive(() => read().teamPulses.slice().sort((a, b) => cmp(a.date, b.date) || cmp(a.id, b.id))),
+    teamPulse: (date) => exclusive(() => pulseOnDate(read().teamPulses, date ? assertDateOnly(date, "date") : stockholmToday())),
+    upsertTeamPulse: (date, mood, note) => exclusive(() => {
+      const db = read();
+      const day = assertDateOnly(date, "date");
+      db.teamPulses = db.teamPulses.filter((row) => row.date !== day);
+      if (mood == null) {
+        write(db);
+        return null;
+      }
+      if (!isTeamPulseMood(mood)) invalid("Ogiltig team-puls", { mood: "Ogiltig team-puls" });
+      const existingNote = typeof note === "string" ? note.trim() : "";
+      const row: TeamPulse = {
+        id: id(),
+        date: day,
+        mood,
+        updatedAt: nowIso(),
+        ...(existingNote ? { note: existingNote } : {}),
+      };
+      db.teamPulses.push(row);
+      write(db);
+      return row;
+    }),
+
+    contactTrends: () => exclusive(() => read().contactTrends.slice().sort((a, b) => a.sortOrder - b.sortOrder || cmp(a.label, b.label) || cmp(a.id, b.id))),
+    createContactTrend: (body) => exclusive(() => {
+      const db = read();
+      const label = body.label?.trim() ?? "";
+      if (!label) invalid("Skriv en kundtrend", { label: "Obligatoriskt" });
+      requireArea(db, body.workAreaId);
+      const stamp = nowIso();
+      const row: ContactTrend = {
+        id: id(),
+        label,
+        workAreaId: body.workAreaId ?? null,
+        archived: false,
+        sortOrder: body.sortOrder ?? db.contactTrends.reduce((max, item) => Math.max(max, item.sortOrder), -1) + 1,
+        createdAt: stamp,
+        updatedAt: stamp,
+      };
+      db.contactTrends.push(row);
+      write(db);
+      return row;
+    }),
+    patchContactTrend: (trendId, body) => exclusive(() => {
+      const db = read();
+      const row = db.contactTrends.find((item) => item.id === trendId);
+      if (!row) missing("Kundtrenden");
+      if (body.label !== undefined) {
+        const label = body.label.trim();
+        if (!label) invalid("Skriv en kundtrend", { label: "Obligatoriskt" });
+        row.label = label;
+      }
+      if (body.workAreaId !== undefined) {
+        requireArea(db, body.workAreaId);
+        row.workAreaId = body.workAreaId;
+      }
+      if (body.archived !== undefined) row.archived = body.archived;
+      if (body.sortOrder !== undefined) row.sortOrder = body.sortOrder;
+      row.updatedAt = nowIso();
+      write(db);
+      return row;
+    }),
+    contactTrendCounts: (weekStart) => exclusive(() => read().contactTrendCounts
+      .filter((row) => !weekStart || row.weekStart === weekStart)
+      .slice()
+      .sort((a, b) => cmp(a.weekStart, b.weekStart) || cmp(a.trendId, b.trendId))),
+    bumpContactTrend: (trendId, weekStart, delta) => exclusive(() => {
+      const db = read();
+      if (!db.contactTrends.some((row) => row.id === trendId)) missing("Kundtrenden");
+      const monday = assertDateOnly(weekStart, "weekStart");
+      if (!Number.isInteger(delta) || delta === 0) invalid("Ogiltig ändring", { delta: "Ogiltig ändring" });
+      const existing = db.contactTrendCounts.find((row) => row.trendId === trendId && row.weekStart === monday);
+      const count = Math.max(0, (existing?.count ?? 0) + delta);
+      if (existing) existing.count = count;
+      else db.contactTrendCounts.push({ trendId, weekStart: monday, count });
+      write(db);
+      return { trendId, weekStart: monday, count };
+    }),
+    resetContactTrendWeek: (weekStart) => exclusive(() => {
+      const db = read();
+      const monday = assertDateOnly(weekStart, "weekStart");
+      db.contactTrendCounts = db.contactTrendCounts.filter((row) => row.weekStart !== monday);
+      write(db);
+    }),
+
+    escalationContacts: () => exclusive(() => read().escalationContacts.slice().sort((a, b) => a.sortOrder - b.sortOrder || cmp(a.name, b.name) || cmp(a.id, b.id))),
+    createEscalationContact: (body) => exclusive(() => {
+      const db = read();
+      const name = body.name?.trim() ?? "";
+      const contact = body.contact?.trim() ?? "";
+      if (!name) invalid("Skriv ett namn", { name: "Obligatoriskt" });
+      if (!contact) invalid("Skriv en kontaktuppgift", { contact: "Obligatoriskt" });
+      const stamp = nowIso();
+      const notes = body.notes?.trim();
+      const row: EscalationContact = {
+        id: id(),
+        name,
+        area: body.area?.trim() || "Teknik",
+        contact,
+        ...(notes ? { notes } : {}),
+        sortOrder: body.sortOrder ?? db.escalationContacts.reduce((max, item) => Math.max(max, item.sortOrder), -1) + 1,
+        createdAt: stamp,
+        updatedAt: stamp,
+      };
+      db.escalationContacts.push(row);
+      write(db);
+      return row;
+    }),
+    patchEscalationContact: (contactId, body) => exclusive(() => {
+      const db = read();
+      const row = db.escalationContacts.find((item) => item.id === contactId);
+      if (!row) missing("Kontakten");
+      if (body.name !== undefined) {
+        const name = body.name.trim();
+        if (!name) invalid("Skriv ett namn", { name: "Obligatoriskt" });
+        row.name = name;
+      }
+      if (body.area !== undefined) row.area = body.area.trim() || "Teknik";
+      if (body.contact !== undefined) {
+        const contact = body.contact.trim();
+        if (!contact) invalid("Skriv en kontaktuppgift", { contact: "Obligatoriskt" });
+        row.contact = contact;
+      }
+      if (body.notes !== undefined) {
+        const notes = body.notes.trim();
+        if (notes) row.notes = notes;
+        else delete row.notes;
+      }
+      if (body.sortOrder !== undefined) row.sortOrder = body.sortOrder;
+      row.updatedAt = nowIso();
+      write(db);
+      return row;
+    }),
+    deleteEscalationContact: (contactId) => exclusive(() => {
+      const db = read();
+      const before = db.escalationContacts.length;
+      db.escalationContacts = db.escalationContacts.filter((row) => row.id !== contactId);
+      if (db.escalationContacts.length === before) missing("Kontakten");
       write(db);
     }),
   };

@@ -5,6 +5,7 @@ import { useApp } from "../app/context";
 import { useLoad } from "../app/useLoad";
 import { Icon } from "../components/Icons";
 import { EmptyState, FieldError, LoadGate, SearchButton, SearchField, Segmented, SwipeRow } from "../components/Ui";
+import { EscalationContactsPanel } from "./Drop3BScreens";
 import { RepliesPanel } from "./RepliesPanel";
 import { formatDay, formatHm } from "../lib/time";
 import { t } from "../strings";
@@ -19,15 +20,15 @@ export function NotesScreen() {
   const presetTag = route.name === "notes" ? route.tag : undefined;
   const [query, setQuery] = useState("");
   const [tag, setTag] = useState<NoteTag | "">(presetTag ?? "");
-  const view = route.name === "notes" && route.view === "replies" ? "replies" : "notes";
+  const view = route.name === "notes" && route.view === "replies" ? "replies" : route.name === "notes" && route.view === "contacts" ? "contacts" : "notes";
   const load = useLoad(async () => {
-    const [notes, employees, areas, templates] = await Promise.all([api.notes(), api.employees(), api.workAreas(), api.responseTemplates()]);
-    return { notes, employees, areas, templates };
+    const [notes, employees, areas, templates, contacts] = await Promise.all([api.notes(), api.employees(), api.workAreas(), api.responseTemplates(), api.escalationContacts()]);
+    return { notes, employees, areas, templates, contacts };
   }, [epoch]);
 
   return (
     <LoadGate load={load}>
-      {({ notes, employees, areas, templates }) => {
+      {({ notes, employees, areas, templates, contacts }) => {
         const people = new Map(employees.map((employee) => [employee.id, employee]));
         const areaNames = new Map(areas.map((area) => [area.id, area.name]));
         const q = query.trim().toLocaleLowerCase("sv");
@@ -42,12 +43,13 @@ export function NotesScreen() {
           <div className="pad stack">
             <header className="header" style={{ margin: "0 -16px" }}>
               <div>
-                <h1 className="title">{view === "replies" ? t("replies.title") : t("notes.title")}</h1>
-                <p className="muted" style={{ margin: "2px 0 0" }}>{view === "replies" ? templates.length : t("notes.count", { n: visible.length })}</p>
+                <h1 className="title">{view === "replies" ? t("replies.title") : view === "contacts" ? t("notes.segment.contacts") : t("notes.title")}</h1>
+                <p className="muted" style={{ margin: "2px 0 0" }}>{view === "replies" ? templates.length : view === "contacts" ? contacts.length : t("notes.count", { n: visible.length })}</p>
               </div>
               <SearchButton onClick={openSearch} />
             </header>
             <Segmented
+              triple
               label={t("notes.title")}
               value={view}
               onChange={(next) => navigate({
@@ -55,14 +57,17 @@ export function NotesScreen() {
                 ...(presetEmployee ? { employeeId: presetEmployee } : {}),
                 ...(presetArea ? { workAreaId: presetArea } : {}),
                 ...(presetTag ? { tag: presetTag } : {}),
-                ...(next === "replies" ? { view: "replies" as const } : {}),
+                ...(next === "replies" ? { view: "replies" as const } : next === "contacts" ? { view: "contacts" as const } : {}),
               }, "replace")}
               options={[
                 { value: "notes", label: t("notes.segment.notes") },
                 { value: "replies", label: t("notes.segment.replies") },
+                { value: "contacts", label: t("notes.segment.contacts") },
               ]}
             />
-            {view === "replies" ? <RepliesPanel templates={templates} /> : (
+            {view === "replies" ? <RepliesPanel templates={templates} /> : view === "contacts" ? (
+              <EscalationContactsPanel contacts={contacts} focusId={route.name === "notes" ? route.contactId : undefined} />
+            ) : (
             <>
             <SearchField label={t("notes.search")} value={query} onChange={setQuery} />
             <div className="wrap">

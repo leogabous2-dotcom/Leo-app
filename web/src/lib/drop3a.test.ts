@@ -204,6 +204,8 @@ describe("R1/R2 → schemaVersion 3 backup import", () => {
       expect(parsed.schemaVersion).toBe(3);
       expect(parsed.incidents).toEqual([]);
       expect(parsed.breaks).toEqual([]);
+      expect(parsed.quickCaptures).toEqual([]);
+      expect(parsed.contactTrends).toEqual([]);
       expect(parsed.followUps[0]?.vip).toBe(false);
       expect(parsed.employees[0]?.skillLevels).toEqual([]);
     }

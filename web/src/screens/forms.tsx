@@ -110,11 +110,11 @@ function DueFields({ due, setDue, addTime, setAddTime, time, setTime }: {
   );
 }
 
-export function TaskForm({ task, assigneeId, onDone }: { task?: Task; assigneeId?: string; onDone: () => void }) {
+export function TaskForm({ task, assigneeId, prefillTitle, captureId, onDone }: { task?: Task; assigneeId?: string; prefillTitle?: string; captureId?: string; onDone: () => void }) {
   const { bump, toast } = useApp();
   const today = stockholmToday();
   const { employees } = usePeopleAndAreas();
-  const [title, setTitle] = useState(task?.title ?? "");
+  const [title, setTitle] = useState(task?.title ?? prefillTitle ?? "");
   const [due, setDue] = useState(task?.dueAt ? localDate(new Date(task.dueAt)) : today);
   const [addTime, setAddTime] = useState(Boolean(task && task.dueAt && !task.allDay));
   const [time, setTime] = useState(task && task.dueAt && !task.allDay ? formatHm(task.dueAt) : nextFullHour());
@@ -137,7 +137,10 @@ export function TaskForm({ task, assigneeId, onDone }: { task?: Task; assigneeId
     };
     try {
       if (task) await api.patchTask(task.id, body);
-      else await api.createTask(body);
+      else {
+        const created = await api.createTask(body);
+        if (captureId) await api.convertQuickCapture(captureId, { type: "task", id: created.id });
+      }
       bump();
       onDone();
     } catch (err) {
@@ -200,11 +203,11 @@ export function TaskForm({ task, assigneeId, onDone }: { task?: Task; assigneeId
   );
 }
 
-export function FollowUpForm({ followUp, employeeId, onDone }: { followUp?: FollowUp; employeeId?: string; onDone: () => void }) {
+export function FollowUpForm({ followUp, employeeId, prefillTitle, captureId, onDone }: { followUp?: FollowUp; employeeId?: string; prefillTitle?: string; captureId?: string; onDone: () => void }) {
   const { bump, toast } = useApp();
   const today = stockholmToday();
   const { employees, areas } = usePeopleAndAreas();
-  const [title, setTitle] = useState(followUp?.title ?? "");
+  const [title, setTitle] = useState(followUp?.title ?? prefillTitle ?? "");
   const [due, setDue] = useState(followUp ? localDate(new Date(followUp.remindAt)) : today);
   const [addTime, setAddTime] = useState(Boolean(followUp && !followUp.allDay));
   const [time, setTime] = useState(followUp && !followUp.allDay ? formatHm(followUp.remindAt) : nextFullHour());
@@ -235,7 +238,10 @@ export function FollowUpForm({ followUp, employeeId, onDone }: { followUp?: Foll
     };
     try {
       if (followUp) await api.patchFollowUp(followUp.id, body);
-      else await api.createFollowUp(body);
+      else {
+        const created = await api.createFollowUp(body);
+        if (captureId) await api.convertQuickCapture(captureId, { type: "reminder", id: created.id });
+      }
       bump();
       onDone();
     } catch (err) {
@@ -306,15 +312,17 @@ export function FollowUpForm({ followUp, employeeId, onDone }: { followUp?: Foll
   );
 }
 
-export function NoteQuickForm({ employeeId, workAreaId, tag, onDone }: {
+export function NoteQuickForm({ employeeId, workAreaId, tag, prefillBody, captureId, onDone }: {
   employeeId?: string;
   workAreaId?: string;
   tag?: NoteTag;
+  prefillBody?: string;
+  captureId?: string;
   onDone: () => void;
 }) {
   const { bump } = useApp();
   const { employees, areas } = usePeopleAndAreas();
-  const [body, setBody] = useState("");
+  const [body, setBody] = useState(prefillBody ?? "");
   const [agent, setAgent] = useState(employeeId ?? "");
   const [area, setArea] = useState(workAreaId ?? "");
   const [noteTag, setNoteTag] = useState<NoteTag | "">(tag ?? "");
@@ -326,12 +334,13 @@ export function NoteQuickForm({ employeeId, workAreaId, tag, onDone }: {
     if (!body.trim()) { setError(t("validation.noteRequired")); return; }
     setSaving(true);
     try {
-      await api.createNote({
+      const created = await api.createNote({
         body: body.trim(),
         employeeId: agent || null,
         workAreaId: area || null,
         tag: noteTag || null,
       });
+      if (captureId) await api.convertQuickCapture(captureId, { type: "note", id: created.id });
       bump();
       onDone();
     } catch (err) {

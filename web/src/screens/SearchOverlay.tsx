@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, errorText } from "../api/client";
-import type { CoachingSession, Employee, FollowUp, Incident, Note, ResponseTemplate, Task, WorkArea } from "../api/types";
+import type { CoachingSession, ContactTrend, Employee, EscalationContact, FollowUp, Incident, Note, QuickCapture, ResponseTemplate, Task, WorkArea } from "../api/types";
 import { useApp } from "../app/context";
 import { copyText } from "../lib/clipboard";
 import { searchApp, type SearchHit } from "../lib/search";
@@ -21,6 +21,9 @@ export function SearchOverlay({ onClose }: { onClose: () => void }) {
     coachingSessions: CoachingSession[];
     templates: ResponseTemplate[];
     areas: WorkArea[];
+    quickCaptures: QuickCapture[];
+    contactTrends: ContactTrend[];
+    escalationContacts: EscalationContact[];
   } | null>(null);
 
   useEffect(() => {
@@ -34,8 +37,11 @@ export function SearchOverlay({ onClose }: { onClose: () => void }) {
       api.coachingSessions(),
       api.responseTemplates(),
       api.workAreas(),
-    ]).then(([employees, followUps, incidents, tasks, notes, coachingSessions, templates, areas]) => {
-      setData({ employees, followUps, incidents, tasks, notes, coachingSessions, templates, areas });
+      api.quickCaptures(),
+      api.contactTrends(),
+      api.escalationContacts(),
+    ]).then(([employees, followUps, incidents, tasks, notes, coachingSessions, templates, areas, quickCaptures, contactTrends, escalationContacts]) => {
+      setData({ employees, followUps, incidents, tasks, notes, coachingSessions, templates, areas, quickCaptures, contactTrends, escalationContacts });
     }).catch((err) => toast(errorText(err, t("state.loadError"))));
   }, [toast]);
 
@@ -96,6 +102,22 @@ export function SearchOverlay({ onClose }: { onClose: () => void }) {
         navigate({ name: "employee", id: session.employeeId });
         openSheet({ kind: "qa", employeeId: session.employeeId, session });
       }
+      return;
+    }
+    if (hit.group === "inbox") {
+      onClose();
+      navigate({ name: "today", date: stockholmToday() });
+      openSheet({ kind: "inbox" });
+      return;
+    }
+    if (hit.group === "trends") {
+      onClose();
+      navigate({ name: "followups", view: "trends", trendId: hit.id });
+      return;
+    }
+    if (hit.group === "contacts") {
+      onClose();
+      navigate({ name: "notes", view: "contacts", contactId: hit.id });
       return;
     }
     if (hit.group === "templates") {
