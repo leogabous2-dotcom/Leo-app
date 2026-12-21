@@ -1,5 +1,5 @@
 import { createContext, useContext, type ReactNode } from "react";
-import type { Absence, Employee, FollowUp, ResponseTemplate, Shift, ShiftTemplate, Task, User, WorkArea } from "../api/types";
+import type { Absence, CoachingSession, Employee, FollowUp, KpiEntry, OnboardingItem, ResponseTemplate, Shift, ShiftTemplate, Task, User, WorkArea } from "../api/types";
 import type { Route } from "./router";
 
 export type QuickTab = "task" | "followup" | "note";
@@ -13,6 +13,10 @@ export type SheetState =
   | { kind: "area"; area?: WorkArea }
   | { kind: "absence"; absence?: Absence; employeeId?: string }
   | { kind: "coaching"; employeeId: string }
+  | { kind: "qa"; employeeId: string; session?: CoachingSession }
+  | { kind: "kpi"; employeeId?: string | null; entry?: KpiEntry }
+  | { kind: "onboarding"; employeeId: string; items: OnboardingItem[] }
+  | { kind: "onboardingTemplate" }
   | { kind: "template"; template?: ShiftTemplate }
   | { kind: "reply"; template?: ResponseTemplate }
   | { kind: "account" }

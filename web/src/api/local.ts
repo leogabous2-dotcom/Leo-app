@@ -1,10 +1,13 @@
 import { ApiError } from "./errors";
 import type {
-  Absence, AbsenceKind, AbsenceWrite, ChecklistState, ChecklistTemplateId, CoachingEntry, CoachingKind, CoachingWrite,
-  Employee, EmployeeWrite, FollowUp, FollowUpRepeat, FollowUpTag, FollowUpWrite, LeoApi, Note, NoteQuery, NoteTag, NoteWrite,
-  ResponseTemplate, ResponseTemplateWrite, Shift, ShiftTemplate, ShiftWrite, SnoozeKind, Task, TaskPriority, TaskStatus, TaskWrite, TemplateWrite, User, WorkArea, WorkAreaWrite,
+  Absence, AbsenceKind, AbsenceWrite, ChecklistState, ChecklistTemplateId, CoachingEntry, CoachingKind, CoachingRubric, CoachingSession,
+  CoachingSessionKind, CoachingSessionWrite, CoachingWrite, Employee, EmployeeWrite, FollowUp, FollowUpRepeat, FollowUpTag, FollowUpWrite,
+  KpiEntry, KpiEntryWrite, LeoApi, Note, NoteQuery, NoteTag, NoteWrite, OnboardingItem, OnboardingItemWrite, OnboardingTemplateItem,
+  ResponseTemplate, ResponseTemplateWrite, RubricScore, Shift, ShiftTemplate, ShiftWrite, SnoozeKind, Task, TaskPriority, TaskStatus, TaskWrite, TemplateWrite, User, WorkArea, WorkAreaWrite,
 } from "./types";
 import { normalizeBirthday, parseBirthday } from "../lib/celebrations";
+import { coachingFollowUpTitle, normalizeRubric } from "../lib/coaching";
+import { cloneOnboardingTemplate, DEFAULT_ONBOARDING_TEMPLATE, seedOnboardingItems, sortOnboardingItems } from "../lib/onboarding";
 import {
   SEEDED_AREAS, absencesOn, buildCoverage, bumpedOneOnOne, checklistDay, emptyChecklist, followUpsForToday, handoverSummary,
   isChecklistItem, nextRemindAt, normalizeCaseId, oneOnOneView, reminderDue, shiftCoversDate, snoozeRemindAt, tasksForDate, withEnabled, withTick,
@@ -32,6 +35,8 @@ const DATE_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?(Z|[+-]\d{2}:\d{2
 
 const ABSENCE_KINDS = new Set<AbsenceKind>(["sick", "vab", "vacation", "leave", "other", "late"]);
 const COACHING_KINDS = new Set<CoachingKind>(["praise", "development", "one_on_one", "coaching"]);
+const SESSION_KINDS = new Set<CoachingSessionKind>(["coaching", "qa", "praise", "development"]);
+const RUBRIC_SCORES = new Set<RubricScore>(["good", "needs_work"]);
 const REPEATS = new Set<FollowUpRepeat>(["none", "daily", "weekly", "biweekly", "every4weeks", "monthly"]);
 const FOLLOW_TAGS = new Set<FollowUpTag>(["escalation", "callback", "one_on_one", "handover"]);
 const NOTE_TAGS = new Set<NoteTag>(["one_on_one", "coaching", "escalation", "handover"]);
@@ -60,6 +65,10 @@ type Db = {
   templates: ShiftTemplate[];
   checklist: ChecklistState;
   responseTemplates: ResponseTemplate[];
+  coachingSessions: CoachingSession[];
+  kpiEntries: KpiEntry[];
+  onboardingItems: OnboardingItem[];
+  onboardingTemplate: OnboardingTemplateItem[];
 };
 
 function cmp(a: string, b: string): number {
@@ -249,6 +258,7 @@ export function parseBackup(raw: unknown): Db {
         workAreaIds: stringList(row.workAreaIds),
         lastOneOnOneOn: typeof row.lastOneOnOneOn === "string" ? row.lastOneOnOneOn : null,
         oneOnOneIntervalDays: typeof row.oneOnOneIntervalDays === "number" && row.oneOnOneIntervalDays > 0 ? row.oneOnOneIntervalDays : 14,
+        hideOnboardingWhenDone: row.hideOnboardingWhenDone === true,
         createdAt: typeof row.createdAt === "string" ? row.createdAt : nowIso(),
         updatedAt: typeof row.updatedAt === "string" ? row.updatedAt : nowIso(),
       };
@@ -386,6 +396,10 @@ export function parseBackup(raw: unknown): Db {
       templates,
       checklist: parseChecklist(raw.checklist),
       responseTemplates: parseResponseTemplates(raw.responseTemplates),
+      coachingSessions: parseCoachingSessions(raw.coachingSessions),
+      kpiEntries: parseKpiEntries(raw.kpiEntries),
+      onboardingItems: parseOnboardingItems(raw.onboardingItems),
+      onboardingTemplate: parseOnboardingTemplate(raw.onboardingTemplate),
     };
   } catch (err) {
     if (err instanceof ApiError) throw err;
@@ -396,6 +410,104 @@ export function parseBackup(raw: unknown): Db {
 function asArray(v: unknown): unknown[] {
   if (!Array.isArray(v)) throw new Error("array");
   return v;
+}
+
+function asArrayOrEmpty(v: unknown): unknown[] {
+  if (v == null) return [];
+  return asArray(v);
+}
+
+function parseRubric(raw: unknown): CoachingRubric | null {
+  if (raw == null) return null;
+  if (!isRecord(raw)) throw new Error("rubric");
+  const rubric: CoachingRubric = {};
+  for (const key of ["greeting", "resolution", "documentation"] as const) {
+    const value = raw[key];
+    if (value == null) continue;
+    if (!RUBRIC_SCORES.has(value as RubricScore)) throw new Error("rubric");
+    rubric[key] = value as RubricScore;
+  }
+  return Object.keys(rubric).length ? rubric : null;
+}
+
+function parseCoachingSessions(raw: unknown): CoachingSession[] {
+  return asArrayOrEmpty(raw).map((row) => {
+    if (!isRecord(row) || !reqString(row.id) || !reqString(row.employeeId) || typeof row.date !== "string" || typeof row.notes !== "string") {
+      throw new Error("session");
+    }
+    if (!SESSION_KINDS.has(row.kind as CoachingSessionKind)) throw new Error("session");
+    if (!DATE_ONLY.test(row.date)) throw new Error("session");
+    const score = row.score == null ? null : row.score;
+    if (score != null && (typeof score !== "number" || !Number.isInteger(score) || score < 1 || score > 5)) throw new Error("session");
+    return {
+      id: row.id,
+      employeeId: row.employeeId,
+      date: row.date,
+      kind: row.kind as CoachingSessionKind,
+      caseId: caseIdOf(row.caseId),
+      score: score as number | null,
+      rubric: parseRubric(row.rubric),
+      notes: row.notes,
+      actionItems: nullableText(row.actionItems),
+      followUpReminderId: typeof row.followUpReminderId === "string" ? row.followUpReminderId : null,
+      createdAt: typeof row.createdAt === "string" ? row.createdAt : nowIso(),
+      updatedAt: typeof row.updatedAt === "string" ? row.updatedAt : nowIso(),
+    };
+  });
+}
+
+function optionalNumber(v: unknown, min: number, max: number): number | null {
+  if (v == null || v === "") return null;
+  if (typeof v !== "number" || !Number.isFinite(v) || v < min || v > max) throw new Error("number");
+  return v;
+}
+
+function parseKpiEntries(raw: unknown): KpiEntry[] {
+  return asArrayOrEmpty(raw).map((row) => {
+    if (!isRecord(row) || !reqString(row.id) || typeof row.date !== "string" || !DATE_ONLY.test(row.date)) throw new Error("kpi");
+    return {
+      id: row.id,
+      date: row.date,
+      employeeId: typeof row.employeeId === "string" ? row.employeeId : null,
+      workAreaId: typeof row.workAreaId === "string" ? row.workAreaId : null,
+      csat: optionalNumber(row.csat, 0, 100),
+      fcr: optionalNumber(row.fcr, 0, 100),
+      ahtSeconds: optionalNumber(row.ahtSeconds, 0, 24 * 60 * 60),
+      volume: row.volume == null ? null : optionalNumber(row.volume, 0, 1_000_000),
+      notes: nullableText(row.notes),
+      createdAt: typeof row.createdAt === "string" ? row.createdAt : nowIso(),
+      updatedAt: typeof row.updatedAt === "string" ? row.updatedAt : nowIso(),
+    };
+  });
+}
+
+function parseOnboardingItems(raw: unknown): OnboardingItem[] {
+  return asArrayOrEmpty(raw).map((row, index) => {
+    if (!isRecord(row) || !reqString(row.id) || !reqString(row.employeeId) || typeof row.label !== "string") throw new Error("onboarding");
+    return {
+      id: row.id,
+      employeeId: row.employeeId,
+      label: row.label,
+      category: nullableText(row.category),
+      dueDayOffset: typeof row.dueDayOffset === "number" && Number.isInteger(row.dueDayOffset) ? row.dueDayOffset : null,
+      done: row.done === true,
+      doneAt: typeof row.doneAt === "string" ? row.doneAt : null,
+      sortOrder: typeof row.sortOrder === "number" ? row.sortOrder : index,
+    };
+  });
+}
+
+function parseOnboardingTemplate(raw: unknown): OnboardingTemplateItem[] {
+  if (raw == null) return cloneOnboardingTemplate(DEFAULT_ONBOARDING_TEMPLATE);
+  return asArray(raw).map((row, index) => {
+    if (!isRecord(row) || typeof row.label !== "string" || !row.label.trim()) throw new Error("template");
+    return {
+      label: row.label.trim(),
+      category: nullableText(row.category),
+      dueDayOffset: typeof row.dueDayOffset === "number" && Number.isInteger(row.dueDayOffset) ? row.dueDayOffset : null,
+      sortOrder: typeof row.sortOrder === "number" ? row.sortOrder : index,
+    };
+  });
 }
 
 function parseResponseTemplates(raw: unknown): ResponseTemplate[] {
@@ -491,6 +603,10 @@ export function createLocalApi(storage?: KeyValueStorage): {
       })),
       checklist: emptyChecklist(),
       responseTemplates: seedResponseTemplates(stamp),
+      coachingSessions: [],
+      kpiEntries: [],
+      onboardingItems: [],
+      onboardingTemplate: cloneOnboardingTemplate(DEFAULT_ONBOARDING_TEMPLATE),
     };
   }
 
@@ -639,6 +755,13 @@ export function createLocalApi(storage?: KeyValueStorage): {
         .filter((row) => row.employeeId === employee.id)
         .sort((a, b) => cmp(b.occurredAt, a.occurredAt) || cmp(b.id, a.id))
         .slice(0, 50),
+      coachingSessions: db.coachingSessions
+        .filter((row) => row.employeeId === employee.id)
+        .sort((a, b) => cmp(b.date, a.date) || cmp(b.createdAt, a.createdAt) || cmp(b.id, a.id)),
+      kpiEntries: db.kpiEntries
+        .filter((row) => row.employeeId === employee.id)
+        .sort((a, b) => cmp(b.date, a.date) || cmp(b.createdAt, a.createdAt) || cmp(b.id, a.id)),
+      onboardingItems: sortOnboardingItems(db.onboardingItems.filter((row) => row.employeeId === employee.id)),
       absences: db.absences
         .filter((row) => row.employeeId === employee.id)
         .sort((a, b) => cmp(b.startsOn, a.startsOn) || cmp(b.id, a.id))
@@ -676,6 +799,147 @@ export function createLocalApi(storage?: KeyValueStorage): {
     };
     db.followUps.push(row);
     return row;
+  }
+
+  function dueOffsetOf(v: number | null | undefined): number | null {
+    if (v == null) return null;
+    if (!Number.isInteger(v) || v < 0 || v > 3650) invalid("Ogiltigt dagnummer", { dueDayOffset: "Ogiltigt dagnummer" });
+    return v;
+  }
+
+  function scoreOf(v: number | null | undefined): number | null {
+    if (v == null) return null;
+    if (!Number.isInteger(v) || v < 1 || v > 5) invalid("QA-poäng måste vara 1–5", { score: "Ogiltig poäng" });
+    return v;
+  }
+
+  function percentOf(v: number | null | undefined, field: string): number | null {
+    if (v == null) return null;
+    if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > 100) invalid("Ange ett värde mellan 0 och 100", { [field]: "Ogiltigt tal" });
+    return v;
+  }
+
+  function ahtOf(v: number | null | undefined): number | null {
+    if (v == null) return null;
+    if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > 24 * 60 * 60) invalid("Ogiltig AHT", { ahtSeconds: "Ogiltig AHT" });
+    return Math.round(v);
+  }
+
+  function volumeOf(v: number | null | undefined): number | null {
+    if (v == null) return null;
+    if (!Number.isInteger(v) || v < 0) invalid("Ärenden måste vara ett heltal", { volume: "Ogiltigt tal" });
+    return v;
+  }
+
+  function insertCoachingSession(db: Db, body: CoachingSessionWrite, stamp = nowIso()): CoachingSession {
+    if (!body.employeeId) invalid("Välj en agent", { employeeId: "Obligatoriskt" });
+    requireEmployee(db, body.employeeId);
+    if (!body.kind || !SESSION_KINDS.has(body.kind)) invalid("Välj typ", { kind: "Ogiltig typ" });
+    const notes = body.notes?.trim() ?? "";
+    if (!notes) invalid("Skriv en anteckning", { notes: "Obligatoriskt" });
+    const session: CoachingSession = {
+      id: id(),
+      employeeId: body.employeeId,
+      date: assertDateOnly(body.date ?? stockholmToday(), "date"),
+      kind: body.kind,
+      caseId: readCaseId(body.caseId),
+      score: scoreOf(body.score),
+      rubric: normalizeRubric(body.rubric),
+      notes,
+      actionItems: body.actionItems?.trim() || null,
+      followUpReminderId: null,
+      createdAt: stamp,
+      updatedAt: stamp,
+    };
+    db.coachingSessions.push(session);
+    if (session.kind === "coaching") bumpOneOnOne(db, session.employeeId);
+    return session;
+  }
+
+  function applyCoachingSession(db: Db, session: CoachingSession, body: CoachingSessionWrite) {
+    if (body.employeeId !== undefined) {
+      requireEmployee(db, body.employeeId);
+      if (body.employeeId) session.employeeId = body.employeeId;
+    }
+    if (body.kind !== undefined) {
+      if (!SESSION_KINDS.has(body.kind)) invalid("Välj typ", { kind: "Ogiltig typ" });
+      session.kind = body.kind;
+    }
+    if (body.date !== undefined) session.date = assertDateOnly(body.date, "date");
+    if (body.caseId !== undefined) session.caseId = readCaseId(body.caseId);
+    if (body.score !== undefined) session.score = scoreOf(body.score);
+    if (body.rubric !== undefined) session.rubric = normalizeRubric(body.rubric);
+    if (body.notes !== undefined) {
+      const notes = body.notes.trim();
+      if (!notes) invalid("Skriv en anteckning", { notes: "Obligatoriskt" });
+      session.notes = notes;
+    }
+    if (body.actionItems !== undefined) session.actionItems = body.actionItems?.trim() || null;
+    if (session.kind === "coaching") bumpOneOnOne(db, session.employeeId);
+    session.updatedAt = nowIso();
+  }
+
+  function attachCoachingFollowUp(db: Db, session: CoachingSession): FollowUp {
+    if (session.followUpReminderId) {
+      const existing = db.followUps.find((row) => row.id === session.followUpReminderId);
+      if (existing) return existing;
+    }
+    if (!session.actionItems?.trim()) invalid("Skriv åtgärder för att skapa en uppföljning", { actionItems: "Obligatoriskt" });
+    const followUp = insertFollowUp(db, {
+      title: coachingFollowUpTitle(session),
+      remindAt: stockholmToday(),
+      allDay: true,
+      employeeId: session.employeeId,
+      caseId: session.caseId,
+      tag: "callback",
+    });
+    session.followUpReminderId = followUp.id;
+    session.updatedAt = nowIso();
+    return followUp;
+  }
+
+  function insertKpiEntry(db: Db, body: KpiEntryWrite, stamp = nowIso()): KpiEntry {
+    requireEmployee(db, body.employeeId);
+    requireArea(db, body.workAreaId);
+    const row: KpiEntry = {
+      id: id(),
+      date: assertDateOnly(body.date ?? stockholmToday(), "date"),
+      employeeId: body.employeeId ?? null,
+      workAreaId: body.workAreaId ?? null,
+      csat: percentOf(body.csat, "csat"),
+      fcr: percentOf(body.fcr, "fcr"),
+      ahtSeconds: ahtOf(body.ahtSeconds),
+      volume: volumeOf(body.volume),
+      notes: body.notes?.trim() || null,
+      createdAt: stamp,
+      updatedAt: stamp,
+    };
+    if (row.csat == null && row.fcr == null && row.ahtSeconds == null) {
+      invalid("Ange minst ett KPI-värde", { csat: "Obligatoriskt" });
+    }
+    db.kpiEntries.push(row);
+    return row;
+  }
+
+  function applyKpiEntry(db: Db, row: KpiEntry, body: KpiEntryWrite) {
+    if (body.date !== undefined) row.date = assertDateOnly(body.date, "date");
+    if (body.employeeId !== undefined) {
+      requireEmployee(db, body.employeeId);
+      row.employeeId = body.employeeId;
+    }
+    if (body.workAreaId !== undefined) {
+      requireArea(db, body.workAreaId);
+      row.workAreaId = body.workAreaId;
+    }
+    if (body.csat !== undefined) row.csat = percentOf(body.csat, "csat");
+    if (body.fcr !== undefined) row.fcr = percentOf(body.fcr, "fcr");
+    if (body.ahtSeconds !== undefined) row.ahtSeconds = ahtOf(body.ahtSeconds);
+    if (body.volume !== undefined) row.volume = volumeOf(body.volume);
+    if (body.notes !== undefined) row.notes = body.notes?.trim() || null;
+    if (row.csat == null && row.fcr == null && row.ahtSeconds == null) {
+      invalid("Ange minst ett KPI-värde", { csat: "Obligatoriskt" });
+    }
+    row.updatedAt = nowIso();
   }
 
   const api: LeoApi = {
@@ -814,10 +1078,12 @@ export function createLocalApi(storage?: KeyValueStorage): {
         workAreaIds: areas,
         lastOneOnOneOn: null,
         oneOnOneIntervalDays: 14,
+        hideOnboardingWhenDone: false,
         createdAt: stamp,
         updatedAt: stamp,
       };
       db.employees.push(employee);
+      db.onboardingItems.push(...seedOnboardingItems(employee.id, db.onboardingTemplate, id));
       write(db);
       return presentEmployee(employee);
     }),
@@ -845,6 +1111,7 @@ export function createLocalApi(storage?: KeyValueStorage): {
         requireAreas(db, body.workAreaIds);
         employee.workAreaIds = body.workAreaIds;
       }
+      if (body.hideOnboardingWhenDone !== undefined) employee.hideOnboardingWhenDone = body.hideOnboardingWhenDone === true;
       employee.updatedAt = nowIso();
       write(db);
       return presentEmployee(employee);
@@ -1165,6 +1432,12 @@ export function createLocalApi(storage?: KeyValueStorage): {
       const before = db.followUps.length;
       db.followUps = db.followUps.filter((row) => row.id !== followId);
       if (db.followUps.length === before) missing("Uppföljningen");
+      for (const session of db.coachingSessions) {
+        if (session.followUpReminderId === followId) {
+          session.followUpReminderId = null;
+          session.updatedAt = nowIso();
+        }
+      }
       write(db);
     }),
 
@@ -1309,6 +1582,153 @@ export function createLocalApi(storage?: KeyValueStorage): {
       row.updatedAt = row.lastUsedAt;
       write(db);
       return row;
+    }),
+
+    coachingSessions: (query) => exclusive(() => read().coachingSessions
+      .filter((row) => !query?.employeeId || row.employeeId === query.employeeId)
+      .sort((a, b) => cmp(b.date, a.date) || cmp(b.createdAt, a.createdAt) || cmp(b.id, a.id))),
+    createCoachingSession: (body) => exclusive(() => {
+      const db = read();
+      const session = insertCoachingSession(db, body);
+      const followUp = body.createFollowUp ? attachCoachingFollowUp(db, session) : null;
+      write(db);
+      return { session, followUp };
+    }),
+    patchCoachingSession: (sessionId, body) => exclusive(() => {
+      const db = read();
+      const session = db.coachingSessions.find((row) => row.id === sessionId);
+      if (!session) missing("Coachingen");
+      applyCoachingSession(db, session, body);
+      const followUp = body.createFollowUp ? attachCoachingFollowUp(db, session) : null;
+      write(db);
+      return { session, followUp };
+    }),
+    deleteCoachingSession: (sessionId) => exclusive(() => {
+      const db = read();
+      const before = db.coachingSessions.length;
+      db.coachingSessions = db.coachingSessions.filter((row) => row.id !== sessionId);
+      if (db.coachingSessions.length === before) missing("Coachingen");
+      write(db);
+    }),
+    createCoachingFollowUp: (sessionId) => exclusive(() => {
+      const db = read();
+      const session = db.coachingSessions.find((row) => row.id === sessionId);
+      if (!session) missing("Coachingen");
+      const followUp = attachCoachingFollowUp(db, session);
+      write(db);
+      return { session, followUp };
+    }),
+
+    kpiEntries: (query) => exclusive(() => read().kpiEntries
+      .filter((row) => {
+        if (query?.employeeId === undefined) return true;
+        if (query.employeeId === null) return row.employeeId == null;
+        return row.employeeId === query.employeeId;
+      })
+      .sort((a, b) => cmp(b.date, a.date) || cmp(b.createdAt, a.createdAt) || cmp(b.id, a.id))),
+    createKpiEntry: (body) => exclusive(() => {
+      const db = read();
+      const row = insertKpiEntry(db, body);
+      write(db);
+      return row;
+    }),
+    patchKpiEntry: (entryId, body) => exclusive(() => {
+      const db = read();
+      const row = db.kpiEntries.find((item) => item.id === entryId);
+      if (!row) missing("KPI-posten");
+      applyKpiEntry(db, row, body);
+      write(db);
+      return row;
+    }),
+    deleteKpiEntry: (entryId) => exclusive(() => {
+      const db = read();
+      const before = db.kpiEntries.length;
+      db.kpiEntries = db.kpiEntries.filter((row) => row.id !== entryId);
+      if (db.kpiEntries.length === before) missing("KPI-posten");
+      write(db);
+    }),
+
+    onboardingItems: (employeeId) => exclusive(() => {
+      const db = read();
+      requireEmployee(db, employeeId);
+      if (!db.employees.some((row) => row.id === employeeId)) missing("Agenten");
+      return sortOnboardingItems(db.onboardingItems.filter((row) => row.employeeId === employeeId));
+    }),
+    seedOnboarding: (employeeId) => exclusive(() => {
+      const db = read();
+      const employee = db.employees.find((row) => row.id === employeeId);
+      if (!employee) missing("Agenten");
+      const existing = db.onboardingItems.filter((row) => row.employeeId === employeeId);
+      if (existing.length === 0) db.onboardingItems.push(...seedOnboardingItems(employeeId, db.onboardingTemplate, id));
+      write(db);
+      return sortOnboardingItems(db.onboardingItems.filter((row) => row.employeeId === employeeId));
+    }),
+    createOnboardingItem: (body) => exclusive(() => {
+      const db = read();
+      if (!body.employeeId) invalid("Välj en agent", { employeeId: "Obligatoriskt" });
+      requireEmployee(db, body.employeeId);
+      const label = body.label?.trim() ?? "";
+      if (!label) invalid("Skriv en punkt", { label: "Obligatoriskt" });
+      const row: OnboardingItem = {
+        id: id(),
+        employeeId: body.employeeId,
+        label,
+        category: body.category?.trim() || null,
+        dueDayOffset: dueOffsetOf(body.dueDayOffset),
+        done: false,
+        doneAt: null,
+        sortOrder: body.sortOrder ?? db.onboardingItems.filter((item) => item.employeeId === body.employeeId).reduce((max, item) => Math.max(max, item.sortOrder), -1) + 1,
+      };
+      db.onboardingItems.push(row);
+      write(db);
+      return row;
+    }),
+    patchOnboardingItem: (itemId, body) => exclusive(() => {
+      const db = read();
+      const row = db.onboardingItems.find((item) => item.id === itemId);
+      if (!row) missing("Introduktionspunkten");
+      if (body.label !== undefined) {
+        const label = body.label.trim();
+        if (!label) invalid("Skriv en punkt", { label: "Obligatoriskt" });
+        row.label = label;
+      }
+      if (body.category !== undefined) row.category = body.category?.trim() || null;
+      if (body.dueDayOffset !== undefined) row.dueDayOffset = dueOffsetOf(body.dueDayOffset);
+      if (body.sortOrder !== undefined) row.sortOrder = body.sortOrder;
+      if (body.done !== undefined) {
+        row.done = body.done === true;
+        row.doneAt = row.done ? (row.doneAt ?? nowIso()) : null;
+      }
+      write(db);
+      return row;
+    }),
+    deleteOnboardingItem: (itemId) => exclusive(() => {
+      const db = read();
+      const before = db.onboardingItems.length;
+      db.onboardingItems = db.onboardingItems.filter((row) => row.id !== itemId);
+      if (db.onboardingItems.length === before) missing("Introduktionspunkten");
+      write(db);
+    }),
+    setOnboardingHidden: (employeeId, hidden) => exclusive(() => {
+      const db = read();
+      const employee = db.employees.find((row) => row.id === employeeId);
+      if (!employee) missing("Agenten");
+      employee.hideOnboardingWhenDone = hidden === true;
+      employee.updatedAt = nowIso();
+      write(db);
+      return presentEmployee(employee);
+    }),
+
+    onboardingTemplate: () => exclusive(() => cloneOnboardingTemplate(read().onboardingTemplate)),
+    saveOnboardingTemplate: (items) => exclusive(() => {
+      const db = read();
+      try {
+        db.onboardingTemplate = parseOnboardingTemplate(items);
+      } catch {
+        invalid("Mallen är ogiltig", { label: "Ogiltig mall" });
+      }
+      write(db);
+      return cloneOnboardingTemplate(db.onboardingTemplate);
     }),
   };
 

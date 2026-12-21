@@ -7,7 +7,7 @@ import { Icon } from "./components/Icons";
 import { OfflineBanner, Segmented, Sheet } from "./components/Ui";
 import { FollowUpsScreen } from "./screens/FollowUpsScreen";
 import {
-  AbsenceForm, AccountForm, CoachingForm, EmployeeForm, FollowUpForm, NoteQuickForm, ResponseTemplateForm, ShiftForm, TaskForm, TemplateForm, WorkAreaForm,
+  AbsenceForm, AccountForm, CoachingForm, CoachingSessionForm, EmployeeForm, FollowUpForm, KpiForm, NoteQuickForm, OnboardingEditorForm, OnboardingTemplateForm, ResponseTemplateForm, ShiftForm, TaskForm, TemplateForm, WorkAreaForm,
 } from "./screens/forms";
 import { NoteEditor, NotesScreen } from "./screens/NotesScreens";
 import { SearchOverlay } from "./screens/SearchOverlay";
@@ -301,6 +301,30 @@ function SheetHost({ sheet, onClose, onLogout }: { sheet: SheetState; onClose: (
   if (sheet.kind === "coaching") {
     return <Sheet title={t("coach.add")} onClose={onClose}><CoachingForm employeeId={sheet.employeeId} onDone={onClose} /></Sheet>;
   }
+  if (sheet.kind === "qa") {
+    return (
+      <Sheet title={sheet.session ? t("qa.edit") : t("qa.new")} onClose={onClose}>
+        <CoachingSessionForm session={sheet.session} employeeId={sheet.employeeId} onDone={onClose} />
+      </Sheet>
+    );
+  }
+  if (sheet.kind === "kpi") {
+    return (
+      <Sheet title={sheet.entry ? t("kpi.edit") : t("kpi.new")} onClose={onClose}>
+        <KpiForm entry={sheet.entry} employeeId={sheet.employeeId} onDone={onClose} />
+      </Sheet>
+    );
+  }
+  if (sheet.kind === "onboarding") {
+    return (
+      <Sheet title={t("onboard.title")} onClose={onClose}>
+        <OnboardingEditorForm employeeId={sheet.employeeId} items={sheet.items} onDone={onClose} />
+      </Sheet>
+    );
+  }
+  if (sheet.kind === "onboardingTemplate") {
+    return <Sheet title={t("onboard.template")} onClose={onClose}><OnboardingTemplateForm onDone={onClose} /></Sheet>;
+  }
   if (sheet.kind === "template") {
     return (
       <Sheet title={sheet.template ? t("common.edit") : t("presets.add")} onClose={onClose}>
@@ -361,7 +385,7 @@ function QuickAdd({ initial, employeeId, onClose }: { initial: QuickTab; employe
 }
 
 function BackupPanel({ onClose }: { onClose: () => void }) {
-  const { bump, toast } = useApp();
+  const { bump, toast, openSheet } = useApp();
   const fileRef = useRef<HTMLInputElement>(null);
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -436,6 +460,7 @@ function BackupPanel({ onClose }: { onClose: () => void }) {
       <button type="button" className="btn primary" onClick={() => void onExport()}>{t("backup.export")}</button>
       <button type="button" className="btn secondary" onClick={() => void onExportCalendar()}>{t("calendar.export")}</button>
       <button type="button" className="btn secondary" onClick={() => fileRef.current?.click()}>{t("backup.import")}</button>
+      <button type="button" className="btn secondary" onClick={() => openSheet({ kind: "onboardingTemplate" })}>{t("onboard.template")}</button>
       <input
         ref={fileRef}
         className="sr-only"

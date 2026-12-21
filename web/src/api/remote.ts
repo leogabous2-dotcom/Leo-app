@@ -1,11 +1,14 @@
 import { ApiError } from "./errors";
 import { pages, request } from "./http";
 import type {
-  Absence, AbsenceWrite, ChecklistState, ChecklistTemplateId, CoachingEntry, CoachingWrite, Employee, EmployeeWrite,
-  FollowUp, FollowUpWrite, LeoApi, Note, NoteQuery, NoteTag, NoteWrite, ResponseTemplate, ResponseTemplateWrite,
+  Absence, AbsenceWrite, ChecklistState, ChecklistTemplateId, CoachingEntry, CoachingSession, CoachingSessionKind, CoachingSessionWrite, CoachingWrite,
+  Employee, EmployeeWrite, FollowUp, FollowUpWrite, KpiEntry, KpiEntryWrite, LeoApi, Note, NoteQuery, NoteTag, NoteWrite,
+  OnboardingItem, OnboardingItemWrite, OnboardingTemplateItem, ResponseTemplate, ResponseTemplateWrite,
   Shift, ShiftTemplate, ShiftWrite, Task, TaskWrite, TemplateWrite, User, WorkArea, WorkAreaWrite,
 } from "./types";
 import { normalizeBirthday, parseBirthday } from "../lib/celebrations";
+import { coachingFollowUpTitle, normalizeRubric } from "../lib/coaching";
+import { cloneOnboardingTemplate, DEFAULT_ONBOARDING_TEMPLATE, seedOnboardingItems, sortOnboardingItems } from "../lib/onboarding";
 import {
   SEEDED_AREAS, absencesOn, buildCoverage, bumpedOneOnOne, checklistDay, emptyChecklist, followUpsForToday, handoverSummary,
   isChecklistItem, nextRemindAt, normalizeCaseId, oneOnOneView, reminderDue, shiftCoversDate, snoozeRemindAt, tasksForDate, withEnabled, withTick,
@@ -26,10 +29,11 @@ type AgentExtra = {
   oneOnOneIntervalDays: number;
   birthday: string | null;
   startDate: string | null;
+  hideOnboardingWhenDone: boolean;
 };
 
 function blankExtra(): AgentExtra {
-  return { skills: "", goals: "", workAreaIds: [], lastOneOnOneOn: null, oneOnOneIntervalDays: 14, birthday: null, startDate: null };
+  return { skills: "", goals: "", workAreaIds: [], lastOneOnOneOn: null, oneOnOneIntervalDays: 14, birthday: null, startDate: null, hideOnboardingWhenDone: false };
 }
 
 const DEFAULT_RESPONSE_TEMPLATES: { title: string; category: string; body: string }[] = [
@@ -65,6 +69,10 @@ type Overlay = {
   shiftAreas: Record<string, string | null>;
   noteExtras: Record<string, { tag: NoteTag | null; workAreaId: string | null }>;
   responseTemplates: ResponseTemplate[];
+  coachingSessions: CoachingSession[];
+  kpiEntries: KpiEntry[];
+  onboardingItems: OnboardingItem[];
+  onboardingTemplate: OnboardingTemplateItem[];
 };
 
 function emptyOverlay(): Overlay {
@@ -80,6 +88,10 @@ function emptyOverlay(): Overlay {
     shiftAreas: {},
     noteExtras: {},
     responseTemplates: seedResponseTemplates(),
+    coachingSessions: [],
+    kpiEntries: [],
+    onboardingItems: [],
+    onboardingTemplate: cloneOnboardingTemplate(DEFAULT_ONBOARDING_TEMPLATE),
   };
 }
 
@@ -103,6 +115,10 @@ function readOverlay(): Overlay {
     raw.coaching ??= [];
     raw.followUps ??= [];
     raw.responseTemplates ??= [];
+    raw.coachingSessions ??= [];
+    raw.kpiEntries ??= [];
+    raw.onboardingItems ??= [];
+    raw.onboardingTemplate ??= cloneOnboardingTemplate(DEFAULT_ONBOARDING_TEMPLATE);
     return raw;
   } catch {
     return emptyOverlay();
@@ -131,6 +147,7 @@ function mergeEmployee(raw: ApiEmployee, overlay: Overlay, today = stockholmToda
     birthday: extra.birthday ?? null,
     startDate: extra.startDate ?? raw.startedOn ?? null,
     startedOn: extra.startDate ?? raw.startedOn ?? null,
+    hideOnboardingWhenDone: extra.hideOnboardingWhenDone === true,
     ...oneOnOneView(extra.lastOneOnOneOn ?? null, extra.oneOnOneIntervalDays ?? 14, today),
   };
 }
@@ -194,6 +211,7 @@ function saveExtra(overlay: Overlay, id: string, body: EmployeeWrite, previous?:
     oneOnOneIntervalDays: base.oneOnOneIntervalDays ?? 14,
     birthday,
     startDate: startDate || null,
+    hideOnboardingWhenDone: body.hideOnboardingWhenDone !== undefined ? body.hideOnboardingWhenDone === true : (base.hideOnboardingWhenDone === true),
   };
 }
 
@@ -287,6 +305,9 @@ export function createRemoteApi(): LeoApi {
         openTasks: (raw.openTasks ?? []).map(taskIn),
         latestNotes: (raw.latestNotes ?? []).map((note) => mergeNote(note, overlay)),
         coaching: overlay.coaching.filter((row) => row.employeeId === id).sort((a, b) => b.occurredAt.localeCompare(a.occurredAt)),
+        coachingSessions: overlay.coachingSessions.filter((row) => row.employeeId === id).sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)),
+        kpiEntries: overlay.kpiEntries.filter((row) => row.employeeId === id).sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)),
+        onboardingItems: sortOnboardingItems(overlay.onboardingItems.filter((row) => row.employeeId === id)),
         absences: overlay.absences.filter((row) => row.employeeId === id).sort((a, b) => b.startsOn.localeCompare(a.startsOn)),
         openFollowUps: overlay.followUps.filter((row) => row.employeeId === id && !row.done).sort((a, b) => a.remindAt.localeCompare(b.remindAt)),
       };
@@ -296,6 +317,7 @@ export function createRemoteApi(): LeoApi {
       for (const areaId of body.workAreaIds ?? []) requireArea(overlay, areaId);
       const created = await request<ApiEmployee>("/api/v1/employees", { method: "POST", body: JSON.stringify(apiEmployeeBody(body)) });
       saveExtra(overlay, created.id, body);
+      overlay.onboardingItems.push(...seedOnboardingItems(created.id, overlay.onboardingTemplate, () => crypto.randomUUID()));
       writeOverlay(overlay);
       return mergeEmployee(created, overlay);
     }),
@@ -597,6 +619,9 @@ export function createRemoteApi(): LeoApi {
       const before = overlay.followUps.length;
       overlay.followUps = overlay.followUps.filter((row) => row.id !== id);
       if (overlay.followUps.length === before) missing("Uppföljningen");
+      for (const session of overlay.coachingSessions) {
+        if (session.followUpReminderId === id) session.followUpReminderId = null;
+      }
       writeOverlay(overlay);
     }),
 
@@ -725,5 +750,249 @@ export function createRemoteApi(): LeoApi {
       writeOverlay(overlay);
       return row;
     }),
+
+    coachingSessions: (query) => exclusive(async () => readOverlay().coachingSessions
+      .filter((row) => !query?.employeeId || row.employeeId === query.employeeId)
+      .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt))),
+    createCoachingSession: (body) => exclusive(async () => {
+      const overlay = readOverlay();
+      const session = writeRemoteSession(overlay, body);
+      const followUp = body.createFollowUp ? attachRemoteFollowUp(overlay, session) : null;
+      writeOverlay(overlay);
+      return { session, followUp };
+    }),
+    patchCoachingSession: (id, body) => exclusive(async () => {
+      const overlay = readOverlay();
+      const session = overlay.coachingSessions.find((row) => row.id === id);
+      if (!session) missing("Coachingen");
+      applyRemoteSession(session, body);
+      const followUp = body.createFollowUp ? attachRemoteFollowUp(overlay, session) : null;
+      writeOverlay(overlay);
+      return { session, followUp };
+    }),
+    deleteCoachingSession: (id) => exclusive(async () => {
+      const overlay = readOverlay();
+      const before = overlay.coachingSessions.length;
+      overlay.coachingSessions = overlay.coachingSessions.filter((row) => row.id !== id);
+      if (overlay.coachingSessions.length === before) missing("Coachingen");
+      writeOverlay(overlay);
+    }),
+    createCoachingFollowUp: (id) => exclusive(async () => {
+      const overlay = readOverlay();
+      const session = overlay.coachingSessions.find((row) => row.id === id);
+      if (!session) missing("Coachingen");
+      const followUp = attachRemoteFollowUp(overlay, session);
+      writeOverlay(overlay);
+      return { session, followUp };
+    }),
+
+    kpiEntries: (query) => exclusive(async () => readOverlay().kpiEntries
+      .filter((row) => query?.employeeId === undefined ? true : query.employeeId === null ? row.employeeId == null : row.employeeId === query.employeeId)
+      .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt))),
+    createKpiEntry: (body) => exclusive(async () => {
+      const overlay = readOverlay();
+      const row = writeRemoteKpi(overlay, body);
+      writeOverlay(overlay);
+      return row;
+    }),
+    patchKpiEntry: (id, body) => exclusive(async () => {
+      const overlay = readOverlay();
+      const row = overlay.kpiEntries.find((item) => item.id === id);
+      if (!row) missing("KPI-posten");
+      applyRemoteKpi(overlay, row, body);
+      writeOverlay(overlay);
+      return row;
+    }),
+    deleteKpiEntry: (id) => exclusive(async () => {
+      const overlay = readOverlay();
+      const before = overlay.kpiEntries.length;
+      overlay.kpiEntries = overlay.kpiEntries.filter((row) => row.id !== id);
+      if (overlay.kpiEntries.length === before) missing("KPI-posten");
+      writeOverlay(overlay);
+    }),
+
+    onboardingItems: (employeeId) => exclusive(async () => sortOnboardingItems(readOverlay().onboardingItems.filter((row) => row.employeeId === employeeId))),
+    seedOnboarding: (employeeId) => exclusive(async () => {
+      const overlay = readOverlay();
+      if (!overlay.onboardingItems.some((row) => row.employeeId === employeeId)) {
+        overlay.onboardingItems.push(...seedOnboardingItems(employeeId, overlay.onboardingTemplate, () => crypto.randomUUID()));
+        writeOverlay(overlay);
+      }
+      return sortOnboardingItems(overlay.onboardingItems.filter((row) => row.employeeId === employeeId));
+    }),
+    createOnboardingItem: (body: OnboardingItemWrite) => exclusive(async () => {
+      if (!body.employeeId) invalid("Välj en agent", { employeeId: "Obligatoriskt" });
+      const label = body.label?.trim() ?? "";
+      if (!label) invalid("Skriv en punkt", { label: "Obligatoriskt" });
+      const overlay = readOverlay();
+      const row: OnboardingItem = {
+        id: crypto.randomUUID(),
+        employeeId: body.employeeId,
+        label,
+        category: body.category?.trim() || null,
+        dueDayOffset: body.dueDayOffset ?? null,
+        done: false,
+        doneAt: null,
+        sortOrder: body.sortOrder ?? overlay.onboardingItems.filter((item) => item.employeeId === body.employeeId).reduce((max, item) => Math.max(max, item.sortOrder), -1) + 1,
+      };
+      overlay.onboardingItems.push(row);
+      writeOverlay(overlay);
+      return row;
+    }),
+    patchOnboardingItem: (id, body) => exclusive(async () => {
+      const overlay = readOverlay();
+      const row = overlay.onboardingItems.find((item) => item.id === id);
+      if (!row) missing("Introduktionspunkten");
+      if (body.label !== undefined) {
+        const label = body.label.trim();
+        if (!label) invalid("Skriv en punkt", { label: "Obligatoriskt" });
+        row.label = label;
+      }
+      if (body.category !== undefined) row.category = body.category?.trim() || null;
+      if (body.dueDayOffset !== undefined) row.dueDayOffset = body.dueDayOffset;
+      if (body.sortOrder !== undefined) row.sortOrder = body.sortOrder;
+      if (body.done !== undefined) {
+        row.done = body.done === true;
+        row.doneAt = row.done ? (row.doneAt ?? new Date().toISOString()) : null;
+      }
+      writeOverlay(overlay);
+      return row;
+    }),
+    deleteOnboardingItem: (id) => exclusive(async () => {
+      const overlay = readOverlay();
+      const before = overlay.onboardingItems.length;
+      overlay.onboardingItems = overlay.onboardingItems.filter((row) => row.id !== id);
+      if (overlay.onboardingItems.length === before) missing("Introduktionspunkten");
+      writeOverlay(overlay);
+    }),
+    setOnboardingHidden: (employeeId, hidden) => exclusive(async () => {
+      const overlay = readOverlay();
+      const extra = overlay.agentExtras[employeeId] ?? blankExtra();
+      extra.hideOnboardingWhenDone = hidden === true;
+      overlay.agentExtras[employeeId] = extra;
+      writeOverlay(overlay);
+      const raw = await request<ApiEmployee>(`/api/v1/employees/${employeeId}`);
+      return mergeEmployee(raw, overlay);
+    }),
+
+    onboardingTemplate: () => exclusive(async () => cloneOnboardingTemplate(readOverlay().onboardingTemplate)),
+    saveOnboardingTemplate: (items) => exclusive(async () => {
+      const overlay = readOverlay();
+      overlay.onboardingTemplate = cloneOnboardingTemplate(items.filter((item) => item.label.trim()).map((item, index) => ({
+        label: item.label.trim(),
+        category: item.category ?? null,
+        dueDayOffset: item.dueDayOffset ?? null,
+        sortOrder: item.sortOrder ?? index,
+      })));
+      writeOverlay(overlay);
+      return cloneOnboardingTemplate(overlay.onboardingTemplate);
+    }),
   };
+}
+
+const SESSION_KINDS = new Set<CoachingSessionKind>(["coaching", "qa", "praise", "development"]);
+
+function writeRemoteSession(overlay: Overlay, body: CoachingSessionWrite): CoachingSession {
+  if (!body.employeeId) invalid("Välj en agent", { employeeId: "Obligatoriskt" });
+  if (!body.kind || !SESSION_KINDS.has(body.kind)) invalid("Välj typ", { kind: "Ogiltig typ" });
+  const notes = body.notes?.trim() ?? "";
+  if (!notes) invalid("Skriv en anteckning", { notes: "Obligatoriskt" });
+  const stamp = new Date().toISOString();
+  const session: CoachingSession = {
+    id: crypto.randomUUID(),
+    employeeId: body.employeeId,
+    date: body.date ?? stockholmToday(),
+    kind: body.kind,
+    caseId: normalizeCaseId(body.caseId),
+    score: body.score ?? null,
+    rubric: normalizeRubric(body.rubric),
+    notes,
+    actionItems: body.actionItems?.trim() || null,
+    followUpReminderId: null,
+    createdAt: stamp,
+    updatedAt: stamp,
+  };
+  overlay.coachingSessions.push(session);
+  if (session.kind === "coaching") bumpExtra(overlay, session.employeeId);
+  return session;
+}
+
+function applyRemoteSession(session: CoachingSession, body: CoachingSessionWrite) {
+  if (body.kind) session.kind = body.kind;
+  if (body.date) session.date = body.date;
+  if (body.caseId !== undefined) session.caseId = normalizeCaseId(body.caseId);
+  if (body.score !== undefined) session.score = body.score;
+  if (body.rubric !== undefined) session.rubric = normalizeRubric(body.rubric);
+  if (body.notes !== undefined) {
+    const notes = body.notes.trim();
+    if (!notes) invalid("Skriv en anteckning", { notes: "Obligatoriskt" });
+    session.notes = notes;
+  }
+  if (body.actionItems !== undefined) session.actionItems = body.actionItems?.trim() || null;
+  session.updatedAt = new Date().toISOString();
+}
+
+function attachRemoteFollowUp(overlay: Overlay, session: CoachingSession): FollowUp {
+  if (session.followUpReminderId) {
+    const existing = overlay.followUps.find((row) => row.id === session.followUpReminderId);
+    if (existing) return existing;
+  }
+  if (!session.actionItems?.trim()) invalid("Skriv åtgärder för att skapa en uppföljning", { actionItems: "Obligatoriskt" });
+  const stamp = new Date().toISOString();
+  const followUp: FollowUp = {
+    id: crypto.randomUUID(),
+    title: coachingFollowUpTitle(session),
+    remindAt: stockholmDateTime(stockholmToday(), "00:00").toISOString(),
+    allDay: true,
+    employeeId: session.employeeId,
+    workAreaId: null,
+    repeat: "none",
+    tag: "callback",
+    caseId: session.caseId ?? null,
+    done: false,
+    completedAt: null,
+    createdAt: stamp,
+    updatedAt: stamp,
+  };
+  overlay.followUps.push(followUp);
+  session.followUpReminderId = followUp.id;
+  session.updatedAt = stamp;
+  return followUp;
+}
+
+function writeRemoteKpi(overlay: Overlay, body: KpiEntryWrite): KpiEntry {
+  requireArea(overlay, body.workAreaId);
+  const stamp = new Date().toISOString();
+  const row: KpiEntry = {
+    id: crypto.randomUUID(),
+    date: body.date ?? stockholmToday(),
+    employeeId: body.employeeId ?? null,
+    workAreaId: body.workAreaId ?? null,
+    csat: body.csat ?? null,
+    fcr: body.fcr ?? null,
+    ahtSeconds: body.ahtSeconds ?? null,
+    volume: body.volume ?? null,
+    notes: body.notes?.trim() || null,
+    createdAt: stamp,
+    updatedAt: stamp,
+  };
+  if (row.csat == null && row.fcr == null && row.ahtSeconds == null) invalid("Ange minst ett KPI-värde", { csat: "Obligatoriskt" });
+  overlay.kpiEntries.push(row);
+  return row;
+}
+
+function applyRemoteKpi(overlay: Overlay, row: KpiEntry, body: KpiEntryWrite) {
+  if (body.date) row.date = body.date;
+  if (body.employeeId !== undefined) row.employeeId = body.employeeId;
+  if (body.workAreaId !== undefined) {
+    requireArea(overlay, body.workAreaId);
+    row.workAreaId = body.workAreaId;
+  }
+  if (body.csat !== undefined) row.csat = body.csat;
+  if (body.fcr !== undefined) row.fcr = body.fcr;
+  if (body.ahtSeconds !== undefined) row.ahtSeconds = body.ahtSeconds;
+  if (body.volume !== undefined) row.volume = body.volume;
+  if (body.notes !== undefined) row.notes = body.notes?.trim() || null;
+  if (row.csat == null && row.fcr == null && row.ahtSeconds == null) invalid("Ange minst ett KPI-värde", { csat: "Obligatoriskt" });
+  row.updatedAt = new Date().toISOString();
 }

@@ -31,6 +31,8 @@ export type Employee = {
   daysSinceLastOneOnOne: number | null;
   /** True when lastOneOnOneOn is null or daysSinceLastOneOnOne >= oneOnOneIntervalDays. */
   oneOnOneOverdue: boolean;
+  /** Hide the Introduktion section when every checklist item is done. */
+  hideOnboardingWhenDone: boolean;
   createdAt: string;
   updatedAt: string;
 };
@@ -189,11 +191,102 @@ export type TodayBoard = {
   shifts: Shift[];
 };
 
+export type CoachingSessionKind = "coaching" | "qa" | "praise" | "development";
+export type RubricScore = "good" | "needs_work";
+
+export type CoachingRubric = {
+  greeting?: RubricScore;
+  resolution?: RubricScore;
+  documentation?: RubricScore;
+};
+
+export type CoachingSession = {
+  id: string;
+  employeeId: string;
+  date: string;
+  kind: CoachingSessionKind;
+  caseId?: string | null;
+  score?: number | null;
+  rubric?: CoachingRubric | null;
+  notes: string;
+  actionItems?: string | null;
+  followUpReminderId?: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type CoachingSessionWrite = {
+  employeeId?: string;
+  date?: string;
+  kind?: CoachingSessionKind;
+  caseId?: string | null;
+  score?: number | null;
+  rubric?: CoachingRubric | null;
+  notes?: string;
+  actionItems?: string | null;
+  createFollowUp?: boolean;
+};
+
+export type KpiEntry = {
+  id: string;
+  date: string;
+  employeeId?: string | null;
+  workAreaId?: string | null;
+  csat?: number | null;
+  fcr?: number | null;
+  ahtSeconds?: number | null;
+  volume?: number | null;
+  notes?: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type KpiEntryWrite = {
+  date?: string;
+  employeeId?: string | null;
+  workAreaId?: string | null;
+  csat?: number | null;
+  fcr?: number | null;
+  ahtSeconds?: number | null;
+  volume?: number | null;
+  notes?: string | null;
+};
+
+export type OnboardingTemplateItem = {
+  label: string;
+  category?: string | null;
+  dueDayOffset?: number | null;
+  sortOrder: number;
+};
+
+export type OnboardingItem = {
+  id: string;
+  employeeId: string;
+  label: string;
+  category?: string | null;
+  dueDayOffset?: number | null;
+  done: boolean;
+  doneAt?: string | null;
+  sortOrder: number;
+};
+
+export type OnboardingItemWrite = {
+  employeeId?: string;
+  label?: string;
+  category?: string | null;
+  dueDayOffset?: number | null;
+  done?: boolean;
+  sortOrder?: number;
+};
+
 export type EmployeeDetail = Employee & {
   upcomingShifts: Shift[];
   openTasks: Task[];
   latestNotes: Note[];
   coaching: CoachingEntry[];
+  coachingSessions: CoachingSession[];
+  kpiEntries: KpiEntry[];
+  onboardingItems: OnboardingItem[];
   absences: Absence[];
   openFollowUps: FollowUp[];
 };
@@ -221,6 +314,7 @@ export type EmployeeWrite = {
   skills?: string;
   goals?: string;
   workAreaIds?: string[];
+  hideOnboardingWhenDone?: boolean;
 };
 
 export type WorkAreaWrite = {
@@ -371,4 +465,25 @@ export type LeoApi = {
   patchResponseTemplate: (id: string, body: ResponseTemplateWrite) => Promise<ResponseTemplate>;
   deleteResponseTemplate: (id: string) => Promise<void>;
   useResponseTemplate: (id: string) => Promise<ResponseTemplate>;
+
+  coachingSessions: (query?: { employeeId?: string }) => Promise<CoachingSession[]>;
+  createCoachingSession: (body: CoachingSessionWrite) => Promise<{ session: CoachingSession; followUp: FollowUp | null }>;
+  patchCoachingSession: (id: string, body: CoachingSessionWrite) => Promise<{ session: CoachingSession; followUp: FollowUp | null }>;
+  deleteCoachingSession: (id: string) => Promise<void>;
+  createCoachingFollowUp: (id: string) => Promise<{ session: CoachingSession; followUp: FollowUp }>;
+
+  kpiEntries: (query?: { employeeId?: string | null }) => Promise<KpiEntry[]>;
+  createKpiEntry: (body: KpiEntryWrite) => Promise<KpiEntry>;
+  patchKpiEntry: (id: string, body: KpiEntryWrite) => Promise<KpiEntry>;
+  deleteKpiEntry: (id: string) => Promise<void>;
+
+  onboardingItems: (employeeId: string) => Promise<OnboardingItem[]>;
+  seedOnboarding: (employeeId: string) => Promise<OnboardingItem[]>;
+  createOnboardingItem: (body: OnboardingItemWrite) => Promise<OnboardingItem>;
+  patchOnboardingItem: (id: string, body: OnboardingItemWrite) => Promise<OnboardingItem>;
+  deleteOnboardingItem: (id: string) => Promise<void>;
+  setOnboardingHidden: (employeeId: string, hidden: boolean) => Promise<Employee>;
+
+  onboardingTemplate: () => Promise<OnboardingTemplateItem[]>;
+  saveOnboardingTemplate: (items: OnboardingTemplateItem[]) => Promise<OnboardingTemplateItem[]>;
 };
