@@ -5,6 +5,9 @@ z.config(z.locales.sv());
 
 // ---------- primitives ----------
 export const Uuid = z.uuid().meta({ description: "UUID" });
+export const BirthdayStr = z.string().regex(/^(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$/, "Förväntade MM-DD")
+  .refine((v) => { const m = +v.slice(0, 2), d = +v.slice(3); return d <= [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1]!; }, "Ogiltigt datum")
+  .meta({ description: "Birthday, MM-DD", example: "03-14" });
 export const DateStr = z.iso.date().meta({ description: "Calendar date, YYYY-MM-DD", example: "2026-12-16" });
 export const MonthStr = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/, "Förväntade ÅÅÅÅ-MM")
   .meta({ description: "Month, YYYY-MM", example: "2026-12" });
@@ -53,6 +56,10 @@ export const UserResponse = z.object({ user: User }).meta({ id: "UserResponse" }
 export const Employee = z.object({
   id: Uuid, name: z.string(), roleTitle: z.string().nullable(), phone: z.string().nullable(),
   email: z.string().nullable(), active: z.boolean(), startedOn: z.string().nullable(),
+  birthday: z.string().nullable().meta({ description: "Birthday, MM-DD" }),
+  startDate: z.string().nullable().meta({ description: "Employment start date, YYYY-MM-DD (work anniversaries)" }),
+  skillLevels: z.array(z.lazy(() => SkillLevelEntry)).meta({ description: "Skill level per work area; workAreaIds lists the same areas" }),
+  languageLevels: z.array(z.lazy(() => LanguageLevelEntry)),
   workAreaIds: z.array(Uuid).meta({ description: "Work areas the employee is trained on / assigned to" }),
   lastOneOnOneOn: z.string().nullable().meta({ description: "Stockholm date of the last 1:1, or null if never" }),
   oneOnOneIntervalDays: z.number().int().nullable().meta({ description: "Days between 1:1s; null means the default 14" }),
@@ -66,7 +73,11 @@ export const EmployeeCreate = z.object({
   phone: text(50).nullable().optional(),
   email: z.email().max(320).nullable().optional(),
   startedOn: DateStr.nullable().optional(),
+  birthday: BirthdayStr.nullable().optional(),
+  startDate: DateStr.nullable().optional(),
   workAreaIds: z.array(Uuid).max(100).optional().meta({ description: "Replaces the employee's work areas. All must belong to you (else 422)" }),
+  skillLevels: z.array(z.lazy(() => SkillLevelEntry)).max(200).optional().meta({ description: "Replaces the employee's work-area skill levels (and workAreaIds). Takes precedence over workAreaIds" }),
+  languageLevels: z.array(z.lazy(() => LanguageLevelEntry)).max(50).optional().meta({ description: "Replaces the employee's languages" }),
   lastOneOnOneOn: DateStr.nullable().optional(),
   oneOnOneIntervalDays: z.number().int().min(1).max(3650).nullable().optional().meta({ description: "Default 14" }),
 }).meta({ id: "EmployeeCreate" });
@@ -170,6 +181,14 @@ export const Today = z.object({
   absencesToday: z.array(z.lazy(() => AbsenceWithEmployee)),
   checklists: z.array(z.lazy(() => Checklist)),
   handoverSummary: z.lazy(() => HandoverSummary),
+  upcomingBirthdays: z.array(z.lazy(() => UpcomingBirthday)).meta({ description: "Active employees with a birthday within 0-14 days from this date" }),
+  upcomingAnniversaries: z.array(z.lazy(() => UpcomingAnniversary)).meta({ description: "Active employees with a work anniversary (startDate, at least 1 year) within 0-14 days" }),
+  activeIncidents: z.array(z.lazy(() => Incident)).meta({ description: "Unresolved incidents (Driftstörning banner), newest start first" }),
+  vipReminders: z.array(z.lazy(() => Reminder)).meta({ description: "Open VIP follow-ups, regardless of due date, by remindAt" }),
+  breaks: z.array(z.lazy(() => BreakSlot)).meta({ description: "Break/lunch slots on this date" }),
+  breakDips: z.array(z.lazy(() => BreakDip)).meta({ description: "Periods when breaks drop a work area below minStaff" }),
+  inboxCount: z.number().int().meta({ description: "Quick captures waiting in the inbox (Inkorg)" }),
+  teamPulseToday: z.lazy(() => TeamPulse).nullable().meta({ description: "Team-puls for this date, or null" }),
 }).meta({ id: "Today" });
 
 // ---------- work areas (arbetsområden) ----------
@@ -246,6 +265,8 @@ export const HandoverSummary = z.object({
   understaffedAreas: z.array(z.string()),
   absences: z.array(z.object({ employeeName: z.string(), kind: AbsenceKind })),
   openEscalations: z.array(z.object({ id: Uuid, title: z.string(), caseId: z.string().nullable(), remindAt: ts })),
+  incidents: z.array(z.lazy(() => Incident)).meta({ description: "Active incidents plus incidents resolved on this date" }),
+  vipCases: z.array(z.object({ id: Uuid, title: z.string(), caseId: z.string().nullable(), remindAt: ts })),
   text: z.string().meta({ description: "Swedish plain-text summary, ready to paste into Slack/Teams" }),
 }).meta({ id: "HandoverSummary" });
 
@@ -272,7 +293,7 @@ export const ShiftTemplatePatch = ShiftTemplateCreate.partial().meta({ id: "Shif
 // ---------- reminders / follow-ups ----------
 export const Reminder = z.object({
   id: Uuid, employeeId: Uuid.nullable(), title: z.string(), note: z.string().nullable(), remindAt: ts,
-  done: z.boolean(), repeat: ReminderRepeat, tag: ItemTag, caseId: z.string().nullable(), completedAt: tsN, createdAt: ts, updatedAt: ts,
+  done: z.boolean(), repeat: ReminderRepeat, tag: ItemTag, caseId: z.string().nullable(), vip: z.boolean(), completedAt: tsN, createdAt: ts, updatedAt: ts,
 }).meta({ id: "Reminder" });
 export const ReminderWithNext = Reminder.extend({
   nextReminder: z.lazy(() => Reminder).nullable().meta({ description: "Next occurrence created when a repeating reminder was completed, otherwise null" }),
@@ -291,6 +312,7 @@ export const ReminderCreate = z.object({
   repeat: ReminderRepeat.optional(),
   tag: ItemTag.optional(),
   caseId: text(100).nullable().optional(),
+  vip: z.boolean().optional().meta({ description: "VIP-bevakning (pinned). Default false" }),
 }).meta({ id: "ReminderCreate" });
 export const ReminderPatch = ReminderCreate.partial().extend({ done: z.boolean().optional() }).meta({ id: "ReminderUpdate" });
 export const ReminderListQuery = PageQuery.extend({
@@ -298,7 +320,331 @@ export const ReminderListQuery = PageQuery.extend({
   employeeId: Uuid.optional(),
   tag: ItemTag.optional(),
   caseId: z.string().max(100).optional().meta({ description: "Exact case ID" }),
+  vip: BoolQuery.optional(),
   q: z.string().max(200).optional().meta({ description: "Case-insensitive search in title, note and caseId" }),
   from: RangeBound.optional(),
   to: RangeBound.optional(),
 });
+
+// ---------- Release 2 Drop A ----------
+export const UpcomingBirthday = z.object({
+  employeeId: Uuid, employeeName: z.string(), birthday: z.string(), date: z.string(), daysUntil: z.number().int(), isToday: z.boolean(),
+}).meta({ id: "UpcomingBirthday" });
+export const UpcomingAnniversary = z.object({
+  employeeId: Uuid, employeeName: z.string(), startDate: z.string(), date: z.string(), years: z.number().int(), daysUntil: z.number().int(), isToday: z.boolean(),
+}).meta({ id: "UpcomingAnniversary" });
+
+export const ResponseTemplate = z.object({
+  id: Uuid, title: z.string(), category: z.string(), body: z.string(), usageCount: z.number().int(), lastUsedAt: tsN,
+  sortOrder: z.number().int(), createdAt: ts, updatedAt: ts,
+}).meta({ id: "ResponseTemplate" });
+export const ResponseTemplateCreate = z.object({
+  title: z.string().trim().min(1).max(200),
+  body: z.string().min(1).max(20000),
+  category: z.string().trim().min(1).max(100).optional(),
+  sortOrder: z.number().int().optional(),
+}).meta({ id: "ResponseTemplateCreate" });
+export const ResponseTemplatePatch = ResponseTemplateCreate.partial().meta({ id: "ResponseTemplateUpdate" });
+export const ResponseTemplateListQuery = z.object({
+  category: z.string().max(100).optional(),
+  q: z.string().max(200).optional().meta({ description: "Case-insensitive search in title, body and category" }),
+});
+
+export const SearchQuery = z.object({
+  q: z.string().max(200).optional().default(""),
+  limit: z.coerce.number().int().min(1).max(50).default(20).meta({ description: "Max hits per entity type, 1-50 (default 20)" }),
+});
+export const SearchResult = z.object({
+  query: z.string(), totalCount: z.number().int(),
+  employees: z.array(Employee), tasks: z.array(Task), reminders: z.array(Reminder), notes: z.array(Note),
+  templates: z.array(ResponseTemplate), workAreas: z.array(z.lazy(() => WorkArea)),
+  coachingSessions: z.array(z.lazy(() => CoachingSession)),
+  incidents: z.array(z.lazy(() => Incident)),
+  contactTrends: z.array(z.lazy(() => ContactTrend)),
+  escalationContacts: z.array(z.lazy(() => EscalationContact)),
+  quickCaptures: z.array(z.lazy(() => QuickCapture)),
+}).meta({ id: "SearchResult" });
+
+export const CalendarExportQuery = z.object({
+  include: z.string().max(100).optional().meta({ description: "Comma-separated subset of reminders, shifts, birthdays (default reminders)" }),
+  from: DateStr.optional(), to: DateStr.optional(),
+});
+
+// ---------- Release 2 Drop B ----------
+export const CoachingSession = z.object({
+  id: Uuid, employeeId: Uuid, sessionDate: z.string(), caseId: z.string().nullable(), workAreaId: Uuid.nullable(),
+  qaScore: z.number().int().nullable(), summary: z.string(), strengths: z.string().nullable(), actionItems: z.string().nullable(),
+  createdAt: ts, updatedAt: ts,
+}).meta({ id: "CoachingSession" });
+export const CoachingSessionCreate = z.object({
+  employeeId: Uuid,
+  sessionDate: DateStr,
+  caseId: text(100).nullable().optional(),
+  workAreaId: Uuid.nullable().optional(),
+  qaScore: z.number().int().min(0).max(100).nullable().optional().meta({ description: "QA score 0-100" }),
+  summary: z.string().trim().min(1).max(10000),
+  strengths: text(10000).nullable().optional(),
+  actionItems: text(10000).nullable().optional(),
+}).meta({ id: "CoachingSessionCreate" });
+export const CoachingSessionPatch = CoachingSessionCreate.partial().meta({ id: "CoachingSessionUpdate" });
+export const CoachingListQuery = z.object({
+  employeeId: Uuid.optional(), from: DateStr.optional(), to: DateStr.optional(),
+});
+
+const pct = (d: string) => z.number().min(0).max(100).nullable().optional().meta({ description: d + ", 0-100" });
+export const KpiEntry = z.object({
+  id: Uuid, entryDate: z.string(), employeeId: Uuid.nullable(), workAreaId: Uuid.nullable(),
+  csat: z.number().nullable(), ahtSeconds: z.number().int().nullable(), fcrPercent: z.number().nullable(), volume: z.number().int().nullable(),
+  notes: z.string().nullable(), createdAt: ts, updatedAt: ts,
+}).meta({ id: "KpiEntry" });
+export const KpiEntryCreate = z.object({
+  entryDate: DateStr,
+  employeeId: Uuid.nullable().optional().meta({ description: "Agent; null or omitted = team-wide KPI" }),
+  workAreaId: Uuid.nullable().optional(),
+  csat: pct("CSAT"),
+  ahtSeconds: z.number().int().min(0).max(86400).nullable().optional().meta({ description: "Average handling time in seconds" }),
+  fcrPercent: pct("First contact resolution percent"),
+  volume: z.number().int().min(0).max(10000000).nullable().optional(),
+  notes: text(10000).nullable().optional(),
+}).meta({ id: "KpiEntryCreate" });
+export const KpiEntryPatch = KpiEntryCreate.partial().meta({ id: "KpiEntryUpdate" });
+export const KpiListQuery = z.object({
+  employeeId: Uuid.optional(), workAreaId: Uuid.optional(), from: DateStr.optional(), to: DateStr.optional(),
+  scope: z.enum(["team", "agent"]).optional().meta({ description: "team = only entries without employeeId; agent = only entries with employeeId" }),
+});
+export const KpiSummaryQuery = z.object({
+  days: z.coerce.number().int().min(1).max(366).default(7).meta({ description: "Window length in days ending on 'to' (default 7)" }),
+  to: DateStr.optional().meta({ description: "Last day of the current window (default today in Europe/Stockholm)" }),
+  employeeId: Uuid.optional(), workAreaId: Uuid.optional(),
+  scope: z.enum(["team", "agent"]).optional(),
+});
+const KpiMetric = z.object({
+  current: z.number().nullable(), previous: z.number().nullable(), delta: z.number().nullable()
+    .meta({ description: "current - previous; null if either window has no data" }),
+});
+export const KpiSummary = z.object({
+  days: z.number().int(),
+  current: z.object({ from: z.string(), to: z.string(), count: z.number().int() }),
+  previous: z.object({ from: z.string(), to: z.string(), count: z.number().int() }),
+  csat: KpiMetric, ahtSeconds: KpiMetric, fcrPercent: KpiMetric, volume: KpiMetric,
+  volumeTotal: z.object({ current: z.number().int(), previous: z.number().int() }),
+}).meta({ id: "KpiSummary" });
+
+export const OnboardingItem = z.object({
+  id: Uuid, employeeId: Uuid, title: z.string(), category: z.string(), dueDayOffset: z.number().int().nullable(),
+  completed: z.boolean(), completedAt: tsN, sortOrder: z.number().int(), createdAt: ts, updatedAt: ts,
+}).meta({ id: "OnboardingItem" });
+export const OnboardingList = z.object({
+  items: z.array(OnboardingItem), completedCount: z.number().int(), totalCount: z.number().int(), percentComplete: z.number().int(),
+}).meta({ id: "OnboardingList" });
+export const OnboardingItemCreate = z.object({
+  title: z.string().trim().min(1).max(300),
+  category: z.string().trim().min(1).max(100).optional(),
+  dueDayOffset: z.number().int().min(0).max(3650).nullable().optional().meta({ description: "Days after the employee's start date when due" }),
+  sortOrder: z.number().int().optional(),
+}).meta({ id: "OnboardingItemCreate" });
+export const OnboardingItemPatch = OnboardingItemCreate.partial().extend({
+  completed: z.boolean().optional().meta({ description: "true stamps completedAt (if not already set); false clears it" }),
+}).meta({ id: "OnboardingItemUpdate" });
+export const OnboardingSeedResult = OnboardingList.extend({ seeded: z.number().int() }).meta({ id: "OnboardingSeedResult" });
+export const ItemIdParams = z.object({ itemId: Uuid });
+
+// ---------- Drop 3A ----------
+export const SkillLevel = z.enum(["certified", "training"]).meta({ description: "Certifierad | Under upplärning" });
+export const SkillLevelEntry = z.object({ workAreaId: Uuid, level: SkillLevel }).meta({ id: "SkillLevelEntry" });
+export const LanguageLevelEntry = z.object({
+  language: z.string().trim().min(1).max(50).meta({ description: "e.g. SV, EN" }), level: SkillLevel,
+}).meta({ id: "LanguageLevelEntry" });
+
+export const BreakKind = z.enum(["break", "lunch"]).meta({ description: "Rast | Lunch" });
+const HmStr = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Förväntade HH:MM").meta({ description: "Local time HH:MM (Europe/Stockholm)", example: "12:00" });
+export const BreakSlot = z.object({
+  id: Uuid, employeeId: Uuid, date: z.string(), kind: BreakKind, startsAt: z.string(), endsAt: z.string(),
+  workAreaId: Uuid.nullable().meta({ description: "Defaults to the employee's shift area that day" }),
+  employeeName: z.string().optional(), createdAt: ts, updatedAt: ts,
+}).meta({ id: "BreakSlot" });
+export const BreakSlotCreate = z.object({
+  employeeId: Uuid,
+  date: DateStr,
+  kind: BreakKind.optional(),
+  startsAt: HmStr,
+  endsAt: HmStr.meta({ description: "Must be after startsAt" }),
+  workAreaId: Uuid.nullable().optional().meta({ description: "Omitted = the area of the employee's shift on that date; null = no area" }),
+}).refine((b) => b.endsAt > b.startsAt, { message: "Sluttiden måste vara efter starttiden", path: ["endsAt"] })
+  .meta({ id: "BreakSlotCreate" });
+export const BreakSlotPatch = z.object({
+  employeeId: Uuid.optional(), date: DateStr.optional(), kind: BreakKind.optional(), startsAt: HmStr.optional(), endsAt: HmStr.optional(),
+  workAreaId: Uuid.nullable().optional(),
+}).meta({ id: "BreakSlotUpdate" });
+export const BreakListQuery = z.object({
+  date: DateStr.optional(), from: DateStr.optional(), to: DateStr.optional(), employeeId: Uuid.optional(), workAreaId: Uuid.optional(),
+});
+export const BreakDip = z.object({
+  workAreaId: Uuid, workAreaName: z.string(), startsAt: z.string(), endsAt: z.string(),
+  availableCount: z.number().int(), minStaff: z.number().int(),
+}).meta({ id: "BreakDip" });
+
+export const Incident = z.object({
+  id: Uuid, title: z.string(), startedAt: ts, resolvedAt: tsN.meta({ description: "null = active" }),
+  workAreaIds: z.array(Uuid), workaround: z.string(), ticketId: z.string().nullable(),
+  active: z.boolean(), durationMinutes: z.number().int().nullable().meta({ description: "Minutes from start to resolution (resolved) " }),
+  teamUpdateText: z.string().meta({ description: "Swedish team update, ready to copy" }),
+  createdAt: ts, updatedAt: ts,
+}).meta({ id: "Incident" });
+export const IncidentCreate = z.object({
+  title: z.string().trim().min(1).max(300),
+  startedAt: DateTime.optional().meta({ description: "Defaults to now" }),
+  resolvedAt: DateTime.nullable().optional(),
+  workAreaIds: z.array(Uuid).max(100).optional().meta({ description: "Affected work areas (Påverkar)" }),
+  workaround: text(10000).optional(),
+  ticketId: text(100).nullable().optional(),
+}).meta({ id: "IncidentCreate" });
+export const IncidentPatch = IncidentCreate.partial().meta({ id: "IncidentUpdate" });
+export const IncidentResolve = z.object({ resolvedAt: DateTime.optional().meta({ description: "Defaults to now" }) }).meta({ id: "IncidentResolve" });
+export const IncidentListQuery = z.object({
+  status: z.enum(["active", "resolved", "all"]).optional().meta({ description: "Default all" }),
+  from: RangeBound.optional().meta({ description: "Incidents started at or after" }),
+  to: RangeBound.optional().meta({ description: "Incidents started at or before" }),
+  workAreaId: Uuid.optional(),
+});
+
+export const SkillsMatrixQuery = z.object({
+  workAreaId: Uuid.optional().meta({ description: "Limit columns to one work area" }),
+  certifiedOnly: BoolQuery.optional().meta({ description: "Only include employees certified on at least one (shown) work area" }),
+  includeInactive: BoolQuery.optional(),
+});
+export const SkillsMatrix = z.object({
+  workAreas: z.array(z.object({ id: Uuid, name: z.string(), color: z.string().nullable() })),
+  languages: z.array(z.string()),
+  employees: z.array(z.object({
+    id: Uuid, name: z.string(), active: z.boolean(),
+    skills: z.array(z.object({ workAreaId: Uuid, level: SkillLevel.nullable() })),
+    languages: z.array(z.object({ language: z.string(), level: SkillLevel })),
+  })),
+}).meta({ id: "SkillsMatrix" });
+export const EmployeeSkillsPut = z.object({
+  skillLevels: z.array(SkillLevelEntry).max(200).optional(),
+  languageLevels: z.array(LanguageLevelEntry).max(50).optional(),
+}).meta({ id: "EmployeeSkillsUpdate" });
+
+export const CoverageQuery = z.object({
+  workAreaId: Uuid,
+  date: DateStr.optional().meta({ description: "Defaults to today in Europe/Stockholm" }),
+});
+const CoverageCandidate = z.object({
+  employeeId: Uuid, employeeName: z.string(), phone: z.string().nullable(), level: SkillLevel,
+  currentWorkAreaId: Uuid.nullable(), currentWorkAreaName: z.string().nullable(),
+  shiftStartsAt: tsN, shiftEndsAt: tsN,
+});
+export const CoverageSuggestions = z.object({
+  date: z.string(),
+  workArea: z.object({ id: Uuid, name: z.string(), minStaff: z.number().int() }),
+  assignedCount: z.number().int(), understaffed: z.boolean(),
+  absences: z.array(z.object({ employeeId: Uuid, employeeName: z.string(), kind: AbsenceKind })),
+  availableToday: z.array(CoverageCandidate).meta({ description: "Lediga och utbildade idag: working today, not absent, not already on this area; certified first, then training" }),
+  notScheduledToday: z.array(CoverageCandidate).meta({ description: "Kan området men jobbar inte idag: certified, active, no shift that day" }),
+}).meta({ id: "CoverageSuggestions" });
+
+// ---------- Drop 3B ----------
+export const DateParams = z.object({ date: DateStr });
+
+export const TeamPulseMood = z.enum(["calm", "normal", "busy"]).meta({ description: "Lugnt | Normalt | Hektiskt" });
+export const TeamPulse = z.object({
+  id: Uuid, date: z.string(), mood: TeamPulseMood, note: z.string().nullable(), updatedAt: ts,
+}).meta({ id: "TeamPulse" });
+export const TeamPulsePut = z.object({
+  mood: TeamPulseMood,
+  note: text(500).nullable().optional().meta({ description: "Kort notering (valfritt). Omitted keeps the existing note on update" }),
+}).meta({ id: "TeamPulsePut" });
+export const TeamPulseListQuery = z.object({ from: DateStr.optional(), to: DateStr.optional() });
+
+export const ContactTrend = z.object({
+  id: Uuid, label: z.string(), workAreaId: Uuid.nullable(), archived: z.boolean(), sortOrder: z.number().int(),
+  createdAt: ts, updatedAt: ts,
+}).meta({ id: "ContactTrend" });
+export const ContactTrendWeekItem = ContactTrend.extend({
+  count: z.number().int(), previousCount: z.number().int(), delta: z.number().int().meta({ description: "count - previousCount (mot förra veckan)" }),
+}).meta({ id: "ContactTrendWeekItem" });
+export const ContactTrendWeek = z.object({
+  weekStart: z.string(), previousWeekStart: z.string(), isoWeek: z.number().int(), isoYear: z.number().int(),
+  items: z.array(ContactTrendWeekItem), total: z.number().int(),
+}).meta({ id: "ContactTrendWeek" });
+export const ContactTrendCreate = z.object({
+  label: z.string().trim().min(1).max(200),
+  workAreaId: Uuid.nullable().optional(),
+  sortOrder: z.number().int().optional(),
+}).meta({ id: "ContactTrendCreate" });
+export const ContactTrendPatch = ContactTrendCreate.partial().extend({ archived: z.boolean().optional() }).meta({ id: "ContactTrendUpdate" });
+export const ContactTrendListQuery = z.object({
+  weekStart: DateStr.optional().meta({ description: "Any date in the ISO week (normalised to its Monday); default current week" }),
+  includeArchived: BoolQuery.optional(),
+});
+export const ContactTrendIncrement = z.object({
+  weekStart: DateStr.optional().meta({ description: "Any date in the ISO week; default current week" }),
+  delta: z.number().int().min(-1000).max(1000).optional().meta({ description: "Default +1; negative corrects. Count never goes below 0" }),
+}).meta({ id: "ContactTrendIncrement" });
+export const ContactTrendReset = z.object({
+  weekStart: DateStr.optional().meta({ description: "Any date in the ISO week; default current week" }),
+}).meta({ id: "ContactTrendReset" });
+export const ContactTrendTopQuery = z.object({
+  weekStart: DateStr.optional(),
+  limit: z.coerce.number().int().min(1).max(50).default(3),
+});
+
+export const EscalationContact = z.object({
+  id: Uuid, name: z.string(), area: z.string(), contact: z.string(), notes: z.string().nullable(), sortOrder: z.number().int(),
+  createdAt: ts, updatedAt: ts,
+}).meta({ id: "EscalationContact" });
+export const EscalationContactCreate = z.object({
+  name: z.string().trim().min(1).max(200),
+  area: z.string().trim().min(1).max(100).meta({ description: "Teknik | Faktura | Logistik | Akut | custom" }),
+  contact: z.string().trim().min(1).max(500).meta({ description: "Phone, e-mail or channel" }),
+  notes: text(5000).nullable().optional(),
+  sortOrder: z.number().int().optional(),
+}).meta({ id: "EscalationContactCreate" });
+export const EscalationContactPatch = EscalationContactCreate.partial().meta({ id: "EscalationContactUpdate" });
+export const EscalationContactListQuery = z.object({
+  q: z.string().max(200).optional().meta({ description: "Case-insensitive search in name, area, contact and notes" }),
+  area: z.string().max(100).optional(),
+});
+
+export const QuickCaptureStatus = z.enum(["inbox", "converted", "dismissed"]);
+export const QuickCapture = z.object({
+  id: Uuid, text: z.string(), createdAt: ts, status: QuickCaptureStatus,
+  convertedTo: z.object({ type: z.enum(["reminder", "task", "note"]), id: Uuid }).nullable(),
+}).meta({ id: "QuickCapture" });
+export const QuickCaptureCreate = z.object({ text: z.string().trim().min(1).max(5000) }).meta({ id: "QuickCaptureCreate" });
+export const QuickCapturePatch = z.object({
+  text: z.string().trim().min(1).max(5000).optional(),
+  status: z.enum(["inbox", "dismissed"]).optional().meta({ description: "dismissed = Avfärda; inbox = Ångra" }),
+}).meta({ id: "QuickCaptureUpdate" });
+export const QuickCaptureListQuery = z.object({ status: z.union([QuickCaptureStatus, z.literal("all")]).optional().meta({ description: "Default inbox" }) });
+export const QuickCaptureConvert = z.object({
+  type: z.enum(["reminder", "task", "note"]),
+  id: Uuid.optional().meta({ description: "Link an existing reminder/task/note that was created from this capture" }),
+  remindAt: DateTime.optional().meta({ description: "reminder only; default tomorrow 09:00 Stockholm" }),
+  employeeId: Uuid.nullable().optional(),
+  dueAt: DateTime.optional().meta({ description: "task only" }),
+}).meta({ id: "QuickCaptureConvert" });
+
+export const WeeklyReportQuery = z.object({
+  weekStart: DateStr.optional().meta({ description: "Any date in the ISO week; default current week" }),
+  date: DateStr.optional().meta({ description: "Alias for weekStart" }),
+});
+export const WeeklyReport = z.object({
+  weekStart: z.string(), weekEnd: z.string(), isoWeek: z.number().int(), isoYear: z.number().int(),
+  absences: z.object({ total: z.number().int(), byKind: z.record(z.string(), z.number().int()) }),
+  escalations: z.object({ opened: z.number().int(), open: z.number().int() }),
+  followUps: z.object({ completed: z.number().int(), open: z.number().int(), overdue: z.number().int() }),
+  oneOnOnes: z.object({ completed: z.number().int(), waiting: z.array(z.object({ employeeId: Uuid, employeeName: z.string() })) }),
+  coachingSessions: z.number().int(),
+  kpis: z.object({
+    csat: z.object({ current: z.number().nullable(), previous: z.number().nullable(), delta: z.number().nullable() }),
+    fcrPercent: z.object({ current: z.number().nullable(), previous: z.number().nullable(), delta: z.number().nullable() }),
+    ahtSeconds: z.object({ current: z.number().nullable(), previous: z.number().nullable(), delta: z.number().nullable() }),
+  }),
+  incidents: z.array(z.object({ id: Uuid, title: z.string(), startedAt: ts, resolvedAt: tsN, durationMinutes: z.number().int() })),
+  contactTrends: z.array(z.object({ id: Uuid, label: z.string(), count: z.number().int() })),
+  teamPulse: z.object({ calm: z.number().int(), normal: z.number().int(), busy: z.number().int() }),
+  summaryText: z.string().meta({ description: "Swedish weekly report, ready to copy" }),
+}).meta({ id: "WeeklyReport" });
