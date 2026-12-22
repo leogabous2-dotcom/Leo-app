@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from "fastify";
 import { and, asc, desc, eq, gt, gte, inArray, lt, ne, sql, type SQL } from "drizzle-orm";
-import { absences, employeeWorkAreas, employees, notes, reminders, shifts, tasks, workAreas } from "../db/schema.js";
+import { absences, employeeLanguages, employeeWorkAreas, employees, notes, reminders, shifts, tasks, workAreas } from "../db/schema.js";
 import { conflict, notFound, unprocessable } from "../lib/errors.js";
 import { paginate, withId } from "../lib/pagination.js";
 import { absenceOut, employeeOut, noteOut, reminderOut, shiftOut, taskOut, workAreaBrief } from "../lib/serialize.js";
@@ -26,8 +26,8 @@ export const employeeRoutes: FastifyPluginAsync = async (app) => {
         expr: sql`lower(${employees.name})`, value: (r) => r.name.toLowerCase() }]),
       q,
     );
-    const wa = await workAreaIdsFor(app.db, page.items.map((e) => e.id));
-    return { items: page.items.map((e) => employeeOut({ ...e, workAreaIds: wa.get(e.id) ?? [] })), nextCursor: page.nextCursor };
+    const wa = await employeeExtrasFor(app.db, page.items.map((e) => e.id));
+    return { items: page.items.map((e) => employeeOut({ ...e, ...(wa.get(e.id) ?? noExtras) })), nextCursor: page.nextCursor };
   });
 
   app.post("/employees", async (req, reply) => {
@@ -36,13 +36,17 @@ export const employeeRoutes: FastifyPluginAsync = async (app) => {
       const ids = await validateWorkAreaIds(tx, req.ownerId, b.workAreaIds);
       const [row] = await tx.insert(employees).values({
         ownerId: req.ownerId, name: b.name, roleTitle: b.roleTitle ?? null, phone: b.phone ?? null,
-        email: b.email ?? null, startedOn: b.startedOn ?? null,
+        email: b.email ?? null, startedOn: b.startedOn ?? null, birthday: b.birthday ?? null, startDate: b.startDate ?? null,
         ...(b.lastOneOnOneOn !== undefined ? { lastOneOnOneOn: b.lastOneOnOneOn } : {}),
         ...(b.oneOnOneIntervalDays !== undefined ? { oneOnOneIntervalDays: b.oneOnOneIntervalDays } : {}),
       }).returning();
-      if (ids) await replaceWorkAreas(tx, row!.id, ids);
-      const wa = await workAreaIdsFor(tx, [row!.id]);
-      return { ...row!, workAreaIds: wa.get(row!.id) ?? [] };
+      if (b.skillLevels !== undefined) {
+        await validateWorkAreaIds(tx, req.ownerId, b.skillLevels.map((l: any) => l.workAreaId));
+        await replaceSkillLevels(tx, row!.id, b.skillLevels);
+      } else if (ids) await replaceWorkAreas(tx, row!.id, ids);
+      if (b.languageLevels !== undefined) await replaceLanguages(tx, row!.id, b.languageLevels);
+      const wa = await employeeExtrasFor(tx, [row!.id]);
+      return { ...row!, ...(wa.get(row!.id) ?? noExtras) };
     });
     return reply.status(201).send(employeeOut(e));
   });
@@ -72,7 +76,8 @@ export const employeeRoutes: FastifyPluginAsync = async (app) => {
       .from(employeeWorkAreas).innerJoin(workAreas, eq(workAreas.id, employeeWorkAreas.workAreaId))
       .where(eq(employeeWorkAreas.employeeId, id))
       .orderBy(asc(workAreas.sortOrder), asc(sql`lower(${workAreas.name})`));
-    return { ...employeeOut({ ...e, workAreaIds: areas.map((w) => w.id) }), workAreas: areas.map(workAreaBrief), upcomingShifts: upcoming.map(shiftOut), openTasks: open.map(taskOut), latestNotes: latest.map(noteOut), upcomingReminders: upcomingRem.map(reminderOut), recentAbsences: recentAbs.map(absenceOut) };
+    const extras = (await employeeExtrasFor(app.db, [id])).get(id) ?? noExtras;
+    return { ...employeeOut({ ...e, ...extras }), workAreas: areas.map(workAreaBrief), upcomingShifts: upcoming.map(shiftOut), openTasks: open.map(taskOut), latestNotes: latest.map(noteOut), upcomingReminders: upcomingRem.map(reminderOut), recentAbsences: recentAbs.map(absenceOut) };
   });
 
   app.patch("/employees/:id", async (req) => {
@@ -85,15 +90,21 @@ export const employeeRoutes: FastifyPluginAsync = async (app) => {
     if (b.phone !== undefined) set.phone = b.phone;
     if (b.email !== undefined) set.email = b.email;
     if (b.startedOn !== undefined) set.startedOn = b.startedOn;
+    if (b.birthday !== undefined) set.birthday = b.birthday;
+    if (b.startDate !== undefined) set.startDate = b.startDate;
     if (b.lastOneOnOneOn !== undefined) set.lastOneOnOneOn = b.lastOneOnOneOn;
     if (b.oneOnOneIntervalDays !== undefined) set.oneOnOneIntervalDays = b.oneOnOneIntervalDays;
     const e = await app.db.transaction(async (tx) => {
       const ids = await validateWorkAreaIds(tx, req.ownerId, b.workAreaIds);
       const [row] = await tx.update(employees).set(set)
         .where(and(eq(employees.id, id), eq(employees.ownerId, req.ownerId))).returning();
-      if (ids) await replaceWorkAreas(tx, id, ids);
-      const wa = await workAreaIdsFor(tx, [id]);
-      return { ...row!, workAreaIds: wa.get(id) ?? [] };
+      if (b.skillLevels !== undefined) {
+        await validateWorkAreaIds(tx, req.ownerId, b.skillLevels.map((l: any) => l.workAreaId));
+        await replaceSkillLevels(tx, id, b.skillLevels);
+      } else if (ids) await replaceWorkAreas(tx, id, ids);
+      if (b.languageLevels !== undefined) await replaceLanguages(tx, id, b.languageLevels);
+      const wa = await employeeExtrasFor(tx, [id]);
+      return { ...row!, ...(wa.get(id) ?? noExtras) };
     });
     return employeeOut(e);
   });
@@ -108,14 +119,14 @@ export const employeeRoutes: FastifyPluginAsync = async (app) => {
   app.post("/employees/:id/archive", async (req) => {
     const { id } = parse(IdParams, req.params);
     const e = await setActive(false)(id, req.ownerId);
-    const wa = await workAreaIdsFor(app.db, [id]);
-    return employeeOut({ ...e, workAreaIds: wa.get(id) ?? [] });
+    const wa = await employeeExtrasFor(app.db, [id]);
+    return employeeOut({ ...e, ...(wa.get(id) ?? noExtras) });
   });
   app.post("/employees/:id/restore", async (req) => {
     const { id } = parse(IdParams, req.params);
     const e = await setActive(true)(id, req.ownerId);
-    const wa = await workAreaIdsFor(app.db, [id]);
-    return employeeOut({ ...e, workAreaIds: wa.get(id) ?? [] });
+    const wa = await employeeExtrasFor(app.db, [id]);
+    return employeeOut({ ...e, ...(wa.get(id) ?? noExtras) });
   });
 
   // Soft delete: archive, never remove the row (shifts/notes history is kept).
@@ -211,7 +222,7 @@ async function assertNoOverlap(tx: any, ownerId: string, employeeId: string, sta
 void gte;
 
 /** employeeId -> work area ids, ordered by the area's sortOrder, name. */
-async function workAreaIdsFor(db: any, employeeIds: string[]): Promise<Map<string, string[]>> {
+export async function workAreaIdsFor(db: any, employeeIds: string[]): Promise<Map<string, string[]>> {
   const map = new Map<string, string[]>();
   if (!employeeIds.length) return map;
   const rows = await db.select({ employeeId: employeeWorkAreas.employeeId, workAreaId: employeeWorkAreas.workAreaId })
@@ -223,6 +234,46 @@ async function workAreaIdsFor(db: any, employeeIds: string[]): Promise<Map<strin
 }
 
 async function replaceWorkAreas(db: any, employeeId: string, ids: string[]) {
+  // Keep existing skill levels for areas that stay linked; new links default to "certified".
+  const prev: { workAreaId: string; level: "certified" | "training" }[] = await db.select({ workAreaId: employeeWorkAreas.workAreaId, level: employeeWorkAreas.level })
+    .from(employeeWorkAreas).where(eq(employeeWorkAreas.employeeId, employeeId));
+  const levels = new Map(prev.map((p) => [p.workAreaId, p.level]));
   await db.delete(employeeWorkAreas).where(eq(employeeWorkAreas.employeeId, employeeId));
-  if (ids.length) await db.insert(employeeWorkAreas).values(ids.map((workAreaId) => ({ employeeId, workAreaId })));
+  if (ids.length) await db.insert(employeeWorkAreas).values(ids.map((workAreaId) => ({ employeeId, workAreaId, level: levels.get(workAreaId) ?? "certified" })));
 }
+
+export async function replaceSkillLevels(db: any, employeeId: string, levels: { workAreaId: string; level: "certified" | "training" }[]) {
+  await db.delete(employeeWorkAreas).where(eq(employeeWorkAreas.employeeId, employeeId));
+  const seen = new Map<string, "certified" | "training">();
+  for (const l of levels) seen.set(l.workAreaId, l.level);
+  if (seen.size) await db.insert(employeeWorkAreas).values([...seen].map(([workAreaId, level]) => ({ employeeId, workAreaId, level })));
+}
+
+export async function replaceLanguages(db: any, employeeId: string, langs: { language: string; level: "certified" | "training" }[]) {
+  await db.delete(employeeLanguages).where(eq(employeeLanguages.employeeId, employeeId));
+  const seen = new Map<string, "certified" | "training">();
+  for (const l of langs) seen.set(l.language.trim(), l.level);
+  if (seen.size) await db.insert(employeeLanguages).values([...seen].map(([language, level]) => ({ employeeId, language, level })));
+}
+
+export interface EmployeeExtras { workAreaIds: string[]; skillLevels: { workAreaId: string; level: string }[]; languageLevels: { language: string; level: string }[] }
+/** workAreaIds, skillLevels and languageLevels for each employee. */
+export async function employeeExtrasFor(db: any, ids: string[]): Promise<Map<string, EmployeeExtras>> {
+  const map = new Map<string, EmployeeExtras>();
+  for (const id of ids) map.set(id, { workAreaIds: [], skillLevels: [], languageLevels: [] });
+  if (!ids.length) return map;
+  const links = await db.select({ employeeId: employeeWorkAreas.employeeId, workAreaId: employeeWorkAreas.workAreaId, level: employeeWorkAreas.level })
+    .from(employeeWorkAreas).innerJoin(workAreas, eq(workAreas.id, employeeWorkAreas.workAreaId))
+    .where(inArray(employeeWorkAreas.employeeId, ids))
+    .orderBy(asc(workAreas.sortOrder), asc(sql`lower(${workAreas.name})`));
+  for (const r of links) {
+    const x = map.get(r.employeeId)!;
+    x.workAreaIds.push(r.workAreaId);
+    x.skillLevels.push({ workAreaId: r.workAreaId, level: r.level });
+  }
+  const langs = await db.select().from(employeeLanguages).where(inArray(employeeLanguages.employeeId, ids))
+    .orderBy(asc(sql`lower(${employeeLanguages.language})`));
+  for (const l of langs) map.get(l.employeeId)?.languageLevels.push({ language: l.language, level: l.level });
+  return map;
+}
+export const noExtras: EmployeeExtras = { workAreaIds: [], skillLevels: [], languageLevels: [] };

@@ -17,6 +17,7 @@ export const reminderRoutes: FastifyPluginAsync = async (app) => {
     if (q.employeeId) conds.push(eq(reminders.employeeId, q.employeeId));
     if (q.tag) conds.push(eq(reminders.tag, q.tag));
     if (q.caseId) conds.push(eq(reminders.caseId, q.caseId));
+    if (q.vip !== undefined) conds.push(eq(reminders.vip, q.vip));
     if (q.q) {
       const pat = "%" + q.q.replace(/[\\%_]/g, (m) => "\\" + m) + "%";
       conds.push(or(ilike(reminders.title, pat), ilike(reminders.note, pat), ilike(reminders.caseId, pat))!);
@@ -40,7 +41,7 @@ export const reminderRoutes: FastifyPluginAsync = async (app) => {
     await assertEmployeeOwned(app.db, req.ownerId, b.employeeId);
     const [r] = await app.db.insert(reminders).values({
       ownerId: req.ownerId, title: b.title, note: b.note ?? null, remindAt: new Date(b.remindAt),
-      employeeId: b.employeeId ?? null, repeat: b.repeat ?? "none", tag: b.tag ?? "general", caseId: b.caseId ?? null,
+      employeeId: b.employeeId ?? null, repeat: b.repeat ?? "none", tag: b.tag ?? "general", caseId: b.caseId ?? null, vip: b.vip ?? false,
     }).returning();
     return reply.status(201).send(reminderOut(r));
   });
@@ -68,6 +69,7 @@ export const reminderRoutes: FastifyPluginAsync = async (app) => {
       if (b.repeat !== undefined) set.repeat = b.repeat;
       if (b.tag !== undefined) set.tag = b.tag;
       if (b.caseId !== undefined) set.caseId = b.caseId;
+      if (b.vip !== undefined) set.vip = b.vip;
       const completing = b.done === true && !existing.done;
       if (b.done !== undefined) {
         set.done = b.done;
@@ -82,7 +84,7 @@ export const reminderRoutes: FastifyPluginAsync = async (app) => {
       if (completing && row.repeat !== "none") {
         const [n] = await tx.insert(reminders).values({
           ownerId: row.ownerId, employeeId: row.employeeId, title: row.title, note: row.note,
-          remindAt: nextOccurrence(row.remindAt, row.repeat), done: false, repeat: row.repeat, tag: row.tag, caseId: row.caseId,
+          remindAt: nextOccurrence(row.remindAt, row.repeat), done: false, repeat: row.repeat, tag: row.tag, caseId: row.caseId, vip: row.vip,
         }).returning();
         next = n!;
       }

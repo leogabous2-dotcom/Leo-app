@@ -125,6 +125,147 @@ const ops: Record<string, Record<string, Op>> = {
     patch: { tag: "Checklists", summary: "Update a checklist item (active: false hides it)", params: S.IdParams, body: S.ChecklistItemPatch, ok: { status: 200, schema: S.ChecklistItem } },
     delete: { tag: "Checklists", summary: "Delete a checklist item", params: S.IdParams, ok: { status: 204 } },
   },
+
+  "/templates": {
+    get: { tag: "Snabbsvar", summary: "List Snabbsvar (response templates), ordered by sortOrder then title; filter by category or q", query: S.ResponseTemplateListQuery, ok: { status: 200, schema: list(S.ResponseTemplate, "ResponseTemplateList") } },
+    post: { tag: "Snabbsvar", summary: "Create a Snabbsvar", body: S.ResponseTemplateCreate, ok: { status: 201, schema: S.ResponseTemplate } },
+  },
+  "/templates/seed": {
+    post: { tag: "Snabbsvar", summary: "Idempotently seed the 4 default Swedish Snabbsvar if the owner has none; returns { seeded, items }", ok: { status: 200, description: "{ seeded, items }" } },
+  },
+  "/templates/{id}": {
+    patch: { tag: "Snabbsvar", summary: "Update a Snabbsvar", params: S.IdParams, body: S.ResponseTemplatePatch, ok: { status: 200, schema: S.ResponseTemplate } },
+    delete: { tag: "Snabbsvar", summary: "Delete a Snabbsvar", params: S.IdParams, ok: { status: 204 } },
+  },
+  "/templates/{id}/use": {
+    post: { tag: "Snabbsvar", summary: "Record that a Snabbsvar was copied: increments usageCount and sets lastUsedAt", params: S.IdParams, ok: { status: 200, schema: S.ResponseTemplate } },
+  },
+  "/search": {
+    get: { tag: "Search", summary: "Global search (Sök): case-insensitive across employees, tasks, reminders, notes, Snabbsvar, work areas and coaching sessions", query: S.SearchQuery, ok: { status: 200, schema: S.SearchResult } },
+  },
+  "/calendar/export.ics": {
+    get: { tag: "Calendar", summary: "Export follow-ups (and optionally shifts and birthdays/anniversaries) as an iCalendar (.ics) file", query: S.CalendarExportQuery, ok: { status: 200, description: "iCalendar file (text/calendar; charset=utf-8)" } },
+  },
+  "/coaching": {
+    get: { tag: "Coaching", summary: "List coaching & QA sessions (newest first); filter by employeeId, from, to (session dates)", query: S.CoachingListQuery, ok: { status: 200, schema: list(S.CoachingSession, "CoachingSessionList") } },
+    post: { tag: "Coaching", summary: "Log a coaching / QA session", body: S.CoachingSessionCreate, ok: { status: 201, schema: S.CoachingSession } },
+  },
+  "/coaching/{id}": {
+    get: { tag: "Coaching", summary: "Get a coaching session", params: S.IdParams, ok: { status: 200, schema: S.CoachingSession } },
+    patch: { tag: "Coaching", summary: "Update a coaching session", params: S.IdParams, body: S.CoachingSessionPatch, ok: { status: 200, schema: S.CoachingSession } },
+    delete: { tag: "Coaching", summary: "Delete a coaching session", params: S.IdParams, ok: { status: 204 } },
+  },
+  "/kpis": {
+    get: { tag: "KPIs", summary: "List KPI entries (by entryDate ascending); filter by employeeId, workAreaId, from, to, scope=team|agent", query: S.KpiListQuery, ok: { status: 200, schema: list(S.KpiEntry, "KpiEntryList") } },
+    post: { tag: "KPIs", summary: "Log a KPI entry (employeeId null/omitted = team-wide)", body: S.KpiEntryCreate, ok: { status: 201, schema: S.KpiEntry } },
+  },
+  "/kpis/summary": {
+    get: { tag: "KPIs", summary: "KPI averages for the last N days vs the previous N days, with trend deltas", query: S.KpiSummaryQuery, ok: { status: 200, schema: S.KpiSummary } },
+  },
+  "/kpis/{id}": {
+    get: { tag: "KPIs", summary: "Get a KPI entry", params: S.IdParams, ok: { status: 200, schema: S.KpiEntry } },
+    patch: { tag: "KPIs", summary: "Update a KPI entry", params: S.IdParams, body: S.KpiEntryPatch, ok: { status: 200, schema: S.KpiEntry } },
+    delete: { tag: "KPIs", summary: "Delete a KPI entry", params: S.IdParams, ok: { status: 204 } },
+  },
+  "/employees/{id}/onboarding": {
+    get: { tag: "Onboarding", summary: "Onboarding checklist (introduktion) for an employee with progress counts", params: S.IdParams, ok: { status: 200, schema: S.OnboardingList } },
+    post: { tag: "Onboarding", summary: "Add a custom onboarding item", params: S.IdParams, body: S.OnboardingItemCreate, ok: { status: 201, schema: S.OnboardingItem } },
+  },
+  "/employees/{id}/onboarding/seed": {
+    post: { tag: "Onboarding", summary: "Idempotently seed the default Swedish CS onboarding checklist if the employee has none; returns { seeded, items, completedCount, totalCount, percentComplete }", params: S.IdParams, ok: { status: 200, schema: S.OnboardingSeedResult } },
+  },
+  "/onboarding/{itemId}": {
+    patch: { tag: "Onboarding", summary: "Update an onboarding item or toggle completed", params: S.ItemIdParams, body: S.OnboardingItemPatch, ok: { status: 200, schema: S.OnboardingItem } },
+    delete: { tag: "Onboarding", summary: "Delete an onboarding item", params: S.ItemIdParams, ok: { status: 204 } },
+  },
+  "/breaks": {
+    get: { tag: "Breaks", summary: "List break/lunch slots (Raster); filter by date, from, to, employeeId, workAreaId", query: S.BreakListQuery, ok: { status: 200, schema: list(S.BreakSlot, "BreakSlotList") } },
+    post: { tag: "Breaks", summary: "Create a break/lunch slot; workAreaId defaults to the employee's shift area that day", body: S.BreakSlotCreate, ok: { status: 201, schema: S.BreakSlot } },
+  },
+  "/breaks/{id}": {
+    get: { tag: "Breaks", summary: "Get a break slot", params: S.IdParams, ok: { status: 200, schema: S.BreakSlot } },
+    patch: { tag: "Breaks", summary: "Update a break slot", params: S.IdParams, body: S.BreakSlotPatch, ok: { status: 200, schema: S.BreakSlot } },
+    delete: { tag: "Breaks", summary: "Delete a break slot", params: S.IdParams, ok: { status: 204 } },
+  },
+  "/incidents": {
+    get: { tag: "Incidents", summary: "List incidents (Driftstörningar), newest start first; filter by status=active|resolved|all, from, to, workAreaId", query: S.IncidentListQuery, ok: { status: 200, schema: list(S.Incident, "IncidentList") } },
+    post: { tag: "Incidents", summary: "Log an incident (startedAt defaults to now)", body: S.IncidentCreate, ok: { status: 201, schema: S.Incident } },
+  },
+  "/incidents/{id}": {
+    get: { tag: "Incidents", summary: "Get an incident", params: S.IdParams, ok: { status: 200, schema: S.Incident } },
+    patch: { tag: "Incidents", summary: "Update an incident (resolvedAt: null reopens it)", params: S.IdParams, body: S.IncidentPatch, ok: { status: 200, schema: S.Incident } },
+    delete: { tag: "Incidents", summary: "Delete an incident", params: S.IdParams, ok: { status: 204 } },
+  },
+  "/incidents/{id}/resolve": {
+    post: { tag: "Incidents", summary: "Avsluta: mark an incident resolved (resolvedAt defaults to now)", params: S.IdParams, body: S.IncidentResolve, ok: { status: 200, schema: S.Incident } },
+  },
+  "/incidents/{id}/reopen": {
+    post: { tag: "Incidents", summary: "Återöppna: clear resolvedAt", params: S.IdParams, ok: { status: 200, schema: S.Incident } },
+  },
+  "/skills/matrix": {
+    get: { tag: "Skills", summary: "Kompetensmatris: employees x work areas with skill levels, plus languages", query: S.SkillsMatrixQuery, ok: { status: 200, schema: S.SkillsMatrix } },
+  },
+  "/employees/{id}/skills": {
+    put: { tag: "Skills", summary: "Replace an employee's skillLevels and/or languageLevels", params: S.IdParams, body: S.EmployeeSkillsPut, ok: { status: 200, schema: S.Employee } },
+  },
+  "/coverage/suggestions": {
+    get: { tag: "Skills", summary: "Täckningshjälp: employees who can cover a work area on a date", query: S.CoverageQuery, ok: { status: 200, schema: S.CoverageSuggestions } },
+  },
+  "/team-pulses": {
+    get: { tag: "Team pulse", summary: "List team pulses (Team-puls) by date; filter from, to", query: S.TeamPulseListQuery, ok: { status: 200, schema: list(S.TeamPulse, "TeamPulseList") } },
+  },
+  "/team-pulses/{date}": {
+    get: { tag: "Team pulse", summary: "Get the team pulse for a date, or null", params: S.DateParams, ok: { status: 200, schema: S.TeamPulse.nullable() } },
+    put: { tag: "Team pulse", summary: "Set (upsert) the team pulse for a date; one per date, latest wins", params: S.DateParams, body: S.TeamPulsePut, ok: { status: 200, schema: S.TeamPulse } },
+    delete: { tag: "Team pulse", summary: "Clear the team pulse for a date (idempotent)", params: S.DateParams, ok: { status: 204 } },
+  },
+  "/contact-trends": {
+    get: { tag: "Contact trends", summary: "Kundtrender for an ISO week with count, previousCount and delta; ?weekStart= any date in the week", query: S.ContactTrendListQuery, ok: { status: 200, schema: S.ContactTrendWeek } },
+    post: { tag: "Contact trends", summary: "Create a contact trend (reason)", body: S.ContactTrendCreate, ok: { status: 201, schema: S.ContactTrend } },
+  },
+  "/contact-trends/top": {
+    get: { tag: "Contact trends", summary: "Top contact trends of a week by count (default top 3)", query: S.ContactTrendTopQuery, ok: { status: 200, description: "{ weekStart, items: [{ id, label, count }] }" } },
+  },
+  "/contact-trends/reset-week": {
+    post: { tag: "Contact trends", summary: "Nollställ veckan: set that week's counts to 0 (other weeks kept)", body: S.ContactTrendReset, ok: { status: 200, description: "{ weekStart, reset }" } },
+  },
+  "/contact-trends/{id}": {
+    patch: { tag: "Contact trends", summary: "Rename, move, reorder or archive a contact trend", params: S.IdParams, body: S.ContactTrendPatch, ok: { status: 200, schema: S.ContactTrend } },
+    delete: { tag: "Contact trends", summary: "Delete a contact trend and its counts", params: S.IdParams, ok: { status: 204 } },
+  },
+  "/contact-trends/{id}/increment": {
+    post: { tag: "Contact trends", summary: "+1 (or delta) for an ISO week; count never goes below 0", params: S.IdParams, body: S.ContactTrendIncrement, ok: { status: 200, schema: S.ContactTrendWeekItem } },
+  },
+  "/escalation-contacts": {
+    get: { tag: "Escalation contacts", summary: "List escalation contacts (Kontakter); filter by q and area", query: S.EscalationContactListQuery, ok: { status: 200, schema: list(S.EscalationContact, "EscalationContactList") } },
+    post: { tag: "Escalation contacts", summary: "Create an escalation contact", body: S.EscalationContactCreate, ok: { status: 201, schema: S.EscalationContact } },
+  },
+  "/escalation-contacts/{id}": {
+    get: { tag: "Escalation contacts", summary: "Get an escalation contact", params: S.IdParams, ok: { status: 200, schema: S.EscalationContact } },
+    patch: { tag: "Escalation contacts", summary: "Update an escalation contact", params: S.IdParams, body: S.EscalationContactPatch, ok: { status: 200, schema: S.EscalationContact } },
+    delete: { tag: "Escalation contacts", summary: "Delete an escalation contact", params: S.IdParams, ok: { status: 204 } },
+  },
+  "/quick-captures": {
+    get: { tag: "Quick captures", summary: "List quick captures (Inkorg), newest first; ?status=inbox (default)|converted|dismissed|all", query: S.QuickCaptureListQuery, ok: { status: 200, schema: list(S.QuickCapture, "QuickCaptureList") } },
+    post: { tag: "Quick captures", summary: "Snabbfångst: add a capture to the inbox", body: S.QuickCaptureCreate, ok: { status: 201, schema: S.QuickCapture } },
+  },
+  "/quick-captures/{id}": {
+    get: { tag: "Quick captures", summary: "Get a quick capture", params: S.IdParams, ok: { status: 200, schema: S.QuickCapture } },
+    patch: { tag: "Quick captures", summary: "Edit text or set status inbox/dismissed", params: S.IdParams, body: S.QuickCapturePatch, ok: { status: 200, schema: S.QuickCapture } },
+    delete: { tag: "Quick captures", summary: "Delete a quick capture", params: S.IdParams, ok: { status: 204 } },
+  },
+  "/quick-captures/{id}/dismiss": {
+    post: { tag: "Quick captures", summary: "Avfärda a quick capture", params: S.IdParams, ok: { status: 200, schema: S.QuickCapture } },
+  },
+  "/quick-captures/{id}/restore": {
+    post: { tag: "Quick captures", summary: "Ångra: move a dismissed quick capture back to the inbox", params: S.IdParams, ok: { status: 200, schema: S.QuickCapture } },
+  },
+  "/quick-captures/{id}/convert": {
+    post: { tag: "Quick captures", summary: "Convert to a follow-up, task or note: link an existing item ({ type, id }) or create one from the text. Returns { capture, created }", params: S.IdParams, body: S.QuickCaptureConvert, ok: { status: 200, description: "{ capture, created }" }, errors: [401, 404, 422] },
+  },
+  "/reports/weekly": {
+    get: { tag: "Reports", summary: "Veckorapport: weekly summary (ISO week Mon-Sun, Stockholm) with structured data and Swedish summaryText", query: S.WeeklyReportQuery, ok: { status: 200, schema: S.WeeklyReport } },
+  },
 };
 
 export function buildOpenApi() {
@@ -197,7 +338,7 @@ export function buildOpenApi() {
       description: "REST API under /api/v1. Session-cookie auth (cookie 'sid' holds a random server-side session token; sessions expire after 30 days of inactivity or 90 days after login, and are revoked on logout). Timestamps are ISO 8601 UTC; day/month boundaries use Europe/Stockholm.",
     },
     servers: [{ url: "/api/v1" }],
-    tags: ["Auth", "Today", "Tasks", "Reminders", "Events", "Team", "Work areas", "Absences", "Checklists", "Notes"].map((name) => ({ name })),
+    tags: ["Auth", "Today", "Tasks", "Reminders", "Events", "Team", "Work areas", "Absences", "Checklists", "Notes", "Snabbsvar", "Search", "Calendar", "Coaching", "KPIs", "Onboarding", "Breaks", "Incidents", "Skills", "Team pulse", "Contact trends", "Escalation contacts", "Quick captures", "Reports"].map((name) => ({ name })),
     paths: fixed.paths,
     components: {
       schemas: { ...components, ...fixed.components.schemas },

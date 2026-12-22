@@ -130,7 +130,7 @@ describe("/today", () => {
     const r = await a().get("/today?date=2026-12-16");
     expect(r.statusCode).toBe(200);
     const t = r.json();
-    expect(Object.keys(t).sort()).toEqual(["date", "events", "overdueReminders", "overdueTasks", "remindersDue", "shifts", "tasksDue", "workAreaStaffing", "absencesToday", "checklists", "handoverSummary"].sort());
+    expect(Object.keys(t).sort()).toEqual(["date", "events", "overdueReminders", "overdueTasks", "remindersDue", "shifts", "tasksDue", "workAreaStaffing", "absencesToday", "checklists", "handoverSummary", "upcomingBirthdays", "upcomingAnniversaries", "activeIncidents", "vipReminders", "breaks", "breakDips", "inboxCount", "teamPulseToday"].sort());
     expect(t.date).toBe("2026-12-16");
     expect(t.tasksDue.map((x: any) => x.title)).toEqual(["early on the 16th", "late on the 16th"]);
     expect(t.overdueTasks.map((x: any) => x.title)).toEqual(["late on the 15th"]);

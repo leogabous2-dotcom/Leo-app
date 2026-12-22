@@ -43,6 +43,34 @@
       "when": 1797526977376,
       "tag": "0005_release1_cs_features",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1797529804370,
+      "tag": "0006_release2_drop_a",
+      "breakpoints": true
+    },
+    {
+      "idx": 7,
+      "version": "7",
+      "when": 1797805111943,
+      "tag": "0007_release2_drop_b",
+      "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1797805656777,
+      "tag": "0008_release3_drop_a",
+      "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1797806008044,
+      "tag": "0009_release3_drop_b",
+      "breakpoints": true
     }
   ]
 }

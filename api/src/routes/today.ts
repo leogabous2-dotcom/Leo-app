@@ -1,11 +1,18 @@
 import type { FastifyPluginAsync } from "fastify";
 import { and, asc, eq, gt, gte, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
-import { absences, employees, events, reminders, shifts, tasks, workAreas } from "../db/schema.js";
+import { absences, employees, events, incidents, reminders, shifts, tasks, workAreas } from "../db/schema.js";
+import { desc } from "drizzle-orm";
+import { loadBreakDips, loadBreaks } from "./breaks.js";
+import { incidentAreasFor, incidentsOut } from "./incidents.js";
+import { quickCaptures, teamPulses } from "../db/schema.js";
+import { pulseOut } from "./pulses.js";
+import { count } from "drizzle-orm";
 import { dayRange, localDate } from "../lib/time.js";
-import { absenceOut, eventOut, reminderOut, shiftOut, taskOut } from "../lib/serialize.js";
+import { absenceOut, breakOut, eventOut, reminderOut, shiftOut, taskOut } from "../lib/serialize.js";
 import { parse } from "../app.js";
 import { TodayQuery } from "../schemas.js";
 import { loadChecklists } from "./checklists.js";
+import { upcomingAnniversaries, upcomingBirthdays } from "../lib/celebrations.js";
 
 const KIND_SV: Record<string, string> = {
   sick: "Sjuk", vab: "VAB", vacation: "Semester", leave: "Ledig", late: "Sen ankomst", other: "Övrigt",
@@ -73,6 +80,25 @@ export const todayRoutes: FastifyPluginAsync = async (app) => {
       };
     });
 
+    const people = await db.select({ id: employees.id, name: employees.name, birthday: employees.birthday, startDate: employees.startDate })
+      .from(employees).where(and(eq(employees.ownerId, owner), eq(employees.active, true)));
+    const birthdays = upcomingBirthdays(date, people, 14);
+    const anniversaries = upcomingAnniversaries(date, people, 14);
+
+    // Drop 3A: active incidents, open VIP follow-ups, breaks and break dips.
+    const [activeInc, resolvedToday, vipRows, dayBreaks] = await Promise.all([
+      db.select().from(incidents).where(and(eq(incidents.ownerId, owner), isNull(incidents.resolvedAt))).orderBy(desc(incidents.startedAt)),
+      db.select().from(incidents).where(and(eq(incidents.ownerId, owner), gte(incidents.resolvedAt, start), lt(incidents.resolvedAt, end))).orderBy(asc(incidents.startedAt)),
+      db.select().from(reminders).where(and(eq(reminders.ownerId, owner), eq(reminders.done, false), eq(reminders.vip, true)))
+        .orderBy(asc(reminders.remindAt), asc(reminders.createdAt)),
+      loadBreaks(db, owner, date),
+    ]);
+    const activeIncidents = await incidentsOut(db, activeInc);
+    const handoverIncidents = await incidentsOut(db, [...activeInc, ...resolvedToday.filter((r) => r.resolvedAt != null)]);
+    const vipReminders = vipRows.map(reminderOut);
+    const breakDips = await loadBreakDips(db, owner, date, dayBreaks);
+    const incAreas = await incidentAreasFor(db, handoverIncidents.map((i) => i.id));
+
     const absencesToday = absToday.map(absenceOut);
     const understaffedAreas = workAreaStaffing.filter((w) => w.understaffed).map((w) => w.name);
     const handoverAbsences = absToday.map((a) => ({ employeeName: a.employeeName, kind: a.kind }));
@@ -89,9 +115,36 @@ export const todayRoutes: FastifyPluginAsync = async (app) => {
         lines.push("- " + (r.caseId ? r.caseId + ": " : "") + r.title + " (" + fmtTime.format(r.remindAt) + ")");
       }
     } else lines.push("- inga");
+    if (handoverIncidents.length) {
+      lines.push("", "Driftstörningar:");
+      for (const i of handoverIncidents) {
+        const names = (incAreas.get(i.id) ?? []).map((a) => a.name);
+        let line = "- " + i.title + " (Start " + fmtTime.format(new Date(i.startedAt));
+        if (names.length) line += ", " + names.join(", ");
+        if (i.workaround) line += ", tillfällig lösning: " + i.workaround;
+        if (i.ticketId) line += ", Ärende #" + i.ticketId;
+        line += ")";
+        if (i.resolvedAt) line += " Avslutad " + fmtTime.format(new Date(i.resolvedAt));
+        lines.push(line);
+      }
+    }
+    if (vipRows.length) {
+      lines.push("", "VIP-ärenden:");
+      for (const r of vipRows) lines.push("- " + (r.caseId ? r.caseId + ": " : "") + r.title + " (" + fmtTime.format(r.remindAt) + ")");
+    }
     const handoverSummary = {
-      date, understaffedAreas, absences: handoverAbsences, openEscalations, text: lines.join("\n"),
+      date, understaffedAreas, absences: handoverAbsences, openEscalations,
+      incidents: handoverIncidents,
+      vipCases: vipRows.map((r) => ({ id: r.id, title: r.title, caseId: r.caseId ?? null, remindAt: r.remindAt.toISOString() })),
+      text: lines.join("\n"),
     };
+
+    const [[inboxRow], [pulseRow]] = await Promise.all([
+      db.select({ n: count() }).from(quickCaptures).where(and(eq(quickCaptures.ownerId, owner), eq(quickCaptures.status, "inbox"))),
+      db.select().from(teamPulses).where(and(eq(teamPulses.ownerId, owner), eq(teamPulses.date, date))),
+    ]);
+    const inbox = Number(inboxRow?.n ?? 0);
+    const pulse = pulseRow ? pulseOut(pulseRow) : null;
 
     return {
       date,
@@ -105,6 +158,14 @@ export const todayRoutes: FastifyPluginAsync = async (app) => {
       absencesToday,
       checklists: checklistRows,
       handoverSummary,
+      inboxCount: inbox,
+      teamPulseToday: pulse,
+      upcomingBirthdays: birthdays,
+      upcomingAnniversaries: anniversaries,
+      activeIncidents,
+      vipReminders,
+      breaks: dayBreaks.map(breakOut),
+      breakDips,
     };
   });
 };

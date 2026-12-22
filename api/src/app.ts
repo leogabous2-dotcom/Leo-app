@@ -17,6 +17,20 @@ import { absenceRoutes } from "./routes/absences.js";
 import { checklistRoutes } from "./routes/checklists.js";
 import { todayRoutes } from "./routes/today.js";
 import { shiftTemplateRoutes } from "./routes/shift-templates.js";
+import { templateRoutes } from "./routes/templates.js";
+import { searchRoutes } from "./routes/search.js";
+import { calendarRoutes } from "./routes/calendar.js";
+import { coachingRoutes } from "./routes/coaching.js";
+import { kpiRoutes } from "./routes/kpis.js";
+import { onboardingRoutes } from "./routes/onboarding.js";
+import { breakRoutes } from "./routes/breaks.js";
+import { incidentRoutes } from "./routes/incidents.js";
+import { skillsRoutes } from "./routes/skills.js";
+import { pulseRoutes } from "./routes/pulses.js";
+import { contactTrendRoutes } from "./routes/contact-trends.js";
+import { contactRoutes } from "./routes/contacts.js";
+import { quickCaptureRoutes } from "./routes/quick-captures.js";
+import { reportRoutes } from "./routes/reports.js";
 import { buildOpenApi } from "./openapi/document.js";
 import { registerWebStatic } from "./static.js";
 
@@ -135,6 +149,20 @@ export async function buildApp(opts: AppOptions = {}): Promise<FastifyInstance> 
     await api.register(workAreaRoutes);
     await api.register(absenceRoutes);
     await api.register(checklistRoutes);
+    await api.register(templateRoutes);
+    await api.register(searchRoutes);
+    await api.register(calendarRoutes);
+    await api.register(coachingRoutes);
+    await api.register(kpiRoutes);
+    await api.register(onboardingRoutes);
+    await api.register(breakRoutes);
+    await api.register(incidentRoutes);
+    await api.register(skillsRoutes);
+    await api.register(pulseRoutes);
+    await api.register(contactTrendRoutes);
+    await api.register(contactRoutes);
+    await api.register(quickCaptureRoutes);
+    await api.register(reportRoutes);
   }, { prefix: "/api/v1" });
 
   app.get("/health", async (_req, reply) => {

@@ -212,3 +212,188 @@ CREATE TABLE checklist_completions (
   completed_at timestamptz NOT NULL DEFAULT now(),
   UNIQUE (item_id, completed_on)
 );
+
+-- ---------- Release 2 Drop A ----------
+-- employees.birthday: MM-DD; employees.start_date: YYYY-MM-DD (employment start, used for work anniversaries).
+ALTER TABLE employees ADD COLUMN birthday text CHECK (birthday ~ '^(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
+ALTER TABLE employees ADD COLUMN start_date text CHECK (start_date ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$');
+
+-- Snabbsvar: reusable reply templates, copied with one tap.
+CREATE TABLE response_templates (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  owner_id     uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title        text NOT NULL,
+  category     text NOT NULL DEFAULT 'general',
+  body         text NOT NULL,
+  usage_count  integer NOT NULL DEFAULT 0,
+  last_used_at timestamptz,
+  sort_order   integer NOT NULL DEFAULT 0,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_at   timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX ON response_templates (owner_id);
+
+-- ---------- Release 2 Drop B ----------
+-- Coaching & QA log per employee.
+CREATE TABLE coaching_sessions (
+  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  employee_id   uuid NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  session_date  text NOT NULL CHECK (session_date ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'),
+  case_id       text,
+  work_area_id  uuid REFERENCES work_areas(id) ON DELETE SET NULL,
+  qa_score      integer CHECK (qa_score BETWEEN 0 AND 100),
+  summary       text NOT NULL,
+  strengths     text,
+  action_items  text,
+  created_at    timestamptz NOT NULL DEFAULT now(),
+  updated_at    timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX ON coaching_sessions (employee_id, session_date);
+
+-- KPI log: per agent (employee_id set) or team-wide (employee_id null).
+-- owner_id keeps team-wide rows scoped to their owner.
+CREATE TABLE kpi_entries (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  owner_id     uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  entry_date   text NOT NULL CHECK (entry_date ~ '^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$'),
+  employee_id  uuid REFERENCES employees(id) ON DELETE SET NULL,
+  work_area_id uuid REFERENCES work_areas(id) ON DELETE SET NULL,
+  csat         double precision CHECK (csat BETWEEN 0 AND 100),
+  aht_seconds  integer CHECK (aht_seconds >= 0),
+  fcr_percent  double precision CHECK (fcr_percent BETWEEN 0 AND 100),
+  volume       integer CHECK (volume >= 0),
+  notes        text,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_at   timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX ON kpi_entries (owner_id, entry_date);
+CREATE INDEX ON kpi_entries (employee_id, entry_date);
+
+-- Onboarding checklist (introduktion) per employee. completed_at null = not done.
+CREATE TABLE onboarding_items (
+  id             uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  employee_id    uuid NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  title          text NOT NULL,
+  category       text NOT NULL DEFAULT 'general',
+  due_day_offset integer,             -- days after the employee's start date
+  completed_at   timestamptz,
+  sort_order     integer NOT NULL DEFAULT 0,
+  created_at     timestamptz NOT NULL DEFAULT now(),
+  updated_at     timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX ON onboarding_items (employee_id);
+
+-- ---------- Drop 3A ----------
+CREATE TYPE skill_level AS ENUM ('certified', 'training');
+CREATE TYPE break_kind AS ENUM ('break', 'lunch');
+
+-- Kompetensmatris: level per employee/work-area link. Existing links are "certified"; no link = not trained.
+ALTER TABLE employee_work_areas ADD COLUMN level skill_level NOT NULL DEFAULT 'certified';
+
+CREATE TABLE employee_languages (
+  employee_id uuid NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  language    text NOT NULL,             -- e.g. "SV", "EN"
+  level       skill_level NOT NULL DEFAULT 'certified',
+  PRIMARY KEY (employee_id, language)
+);
+
+-- VIP-bevakning: VIP is a flag on follow-ups.
+ALTER TABLE reminders ADD COLUMN vip boolean NOT NULL DEFAULT false;
+
+-- Rast- & lunchschema. starts_at/ends_at are local "HH:MM".
+CREATE TABLE breaks (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  owner_id     uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  employee_id  uuid NOT NULL REFERENCES employees(id) ON DELETE CASCADE,
+  date         text NOT NULL,            -- YYYY-MM-DD (Europe/Stockholm)
+  kind         break_kind NOT NULL DEFAULT 'break',
+  starts_at    text NOT NULL,            -- HH:MM
+  ends_at      text NOT NULL,            -- HH:MM, after starts_at
+  work_area_id uuid REFERENCES work_areas(id) ON DELETE SET NULL, -- default: the employee's shift area that day
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_at   timestamptz NOT NULL DEFAULT now(),
+  CHECK (ends_at > starts_at)
+);
+CREATE INDEX ON breaks (owner_id, date);
+CREATE INDEX ON breaks (employee_id, date);
+
+-- Driftstörningslogg. resolved_at null = active.
+CREATE TABLE incidents (
+  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  owner_id    uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  title       text NOT NULL,
+  started_at  timestamptz NOT NULL,
+  resolved_at timestamptz,
+  workaround  text NOT NULL DEFAULT '',
+  ticket_id   text,
+  created_at  timestamptz NOT NULL DEFAULT now(),
+  updated_at  timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX ON incidents (owner_id, started_at);
+
+CREATE TABLE incident_work_areas (
+  incident_id  uuid NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+  work_area_id uuid NOT NULL REFERENCES work_areas(id) ON DELETE CASCADE,
+  PRIMARY KEY (incident_id, work_area_id)
+);
+
+-- ---------- Drop 3B ----------
+CREATE TYPE team_pulse_mood AS ENUM ('calm', 'normal', 'busy');          -- Lugnt | Normalt | Hektiskt
+CREATE TYPE quick_capture_status AS ENUM ('inbox', 'converted', 'dismissed');
+
+-- Kundtrender: recurring customer contact reasons, counted per ISO week.
+CREATE TABLE contact_trends (
+  id           uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  owner_id     uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  label        text NOT NULL,
+  work_area_id uuid REFERENCES work_areas(id) ON DELETE SET NULL,
+  archived     boolean NOT NULL DEFAULT false,
+  sort_order   integer NOT NULL DEFAULT 0,
+  created_at   timestamptz NOT NULL DEFAULT now(),
+  updated_at   timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX ON contact_trends (owner_id);
+
+CREATE TABLE contact_trend_counts (
+  trend_id   uuid NOT NULL REFERENCES contact_trends(id) ON DELETE CASCADE,
+  week_start text NOT NULL,                -- Monday of the ISO week, YYYY-MM-DD
+  count      integer NOT NULL DEFAULT 0 CHECK (count >= 0),
+  PRIMARY KEY (trend_id, week_start)
+);
+
+-- Team-puls: one rating per date.
+CREATE TABLE team_pulses (
+  id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  owner_id   uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  date       text NOT NULL,                -- YYYY-MM-DD
+  mood       team_pulse_mood NOT NULL,
+  note       text,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (owner_id, date)
+);
+
+-- Eskaleringskontakter.
+CREATE TABLE escalation_contacts (
+  id         uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  owner_id   uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  name       text NOT NULL,
+  area       text NOT NULL,                -- e.g. "Teknik" | "Faktura" | "Logistik" | "Akut" | custom
+  contact    text NOT NULL,                -- phone, email or channel
+  notes      text,
+  sort_order integer NOT NULL DEFAULT 0,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX ON escalation_contacts (owner_id);
+
+-- Snabbfångst: inbox of quick captures from Idag.
+CREATE TABLE quick_captures (
+  id                uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  owner_id          uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  text              text NOT NULL,
+  status            quick_capture_status NOT NULL DEFAULT 'inbox',
+  converted_to_type text CHECK (converted_to_type IN ('reminder', 'task', 'note')),
+  converted_to_id   uuid,                  -- soft reference to the reminder/task/note
+  created_at        timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX ON quick_captures (owner_id, status);
